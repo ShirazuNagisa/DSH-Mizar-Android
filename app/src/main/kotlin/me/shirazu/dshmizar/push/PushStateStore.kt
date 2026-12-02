@@ -1,13 +1,19 @@
 package me.shirazu.dshmizar.push
 
+import android.content.Context
 import kotlinx.serialization.Serializable
 import me.shirazu.mizar.kit.WIRE_JSON
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+
+internal fun pushStateStore(context: Context): PushStateStore =
+    PushStateStore(File(context.noBackupFilesDir, "android-push-state-v1.json"))
 
 /**
  * The Android push receiver and notification actions can run in different process
@@ -15,6 +21,8 @@ import kotlin.concurrent.withLock
  * projection consistent across those lifetimes.
  */
 class PushStateStore internal constructor(private val file: File) {
+    private val lockFile = File(file.parentFile, "${file.name}.lock")
+
     fun accept(identity: PushPairIdentity, event: AndroidPushEvent): PushAcceptResult {
         return locked {
             val disk = read()
@@ -34,7 +42,6 @@ class PushStateStore internal constructor(private val file: File) {
                         isNewer(
                             revision = event.revision,
                             sentAtMillis = event.sentAtMillis,
-                            eventId = event.eventId,
                             than = current,
                         )
                     val activities = if (changed) {
@@ -71,11 +78,16 @@ class PushStateStore internal constructor(private val file: File) {
      * process can be recreated between the system delivering it and the network
      * answer, and two outcomes for one request must still be impossible.
      */
-    fun claimAction(identity: PushPairIdentity, eventId: String, outcome: String): Boolean {
+    fun claimAction(identity: PushPairIdentity, eventId: String): Boolean {
         // The outcome is intentionally not part of the key. Approve and reject are
         // two possible one-shot answers to one event, and a race may choose either,
         // never both.
         return claimOnce(eventKey(identity, "action:$eventId"))
+    }
+
+    /** Release a claim when the host explicitly did not accept the answer. */
+    fun releaseAction(identity: PushPairIdentity, eventId: String) {
+        release(eventKey(identity, "action:$eventId"))
     }
 
     /** Count a notification tap once, so a repeated launch cannot navigate twice. */
@@ -90,12 +102,21 @@ class PushStateStore internal constructor(private val file: File) {
         true
     }
 
+    private fun release(key: String) {
+        locked {
+            val disk = read()
+            if (key in disk.actions) write(disk.copy(actions = disk.actions - key))
+        }
+    }
+
     private fun <T> locked(block: () -> T): T {
-        val path = file.canonicalPath
+        // Lock a stable sibling. Locking the data file itself is unsafe because each
+        // atomic replacement gives the destination a different inode.
+        val path = lockFile.canonicalPath
         val processLock = LOCKS.computeIfAbsent(path) { ReentrantLock() }
         return processLock.withLock {
             file.parentFile?.mkdirs()
-            RandomAccessFile(file, "rw").use { access ->
+            RandomAccessFile(lockFile, "rw").use { access ->
                 access.channel.use { channel ->
                     channel.lock().use { block() }
                 }
@@ -111,10 +132,20 @@ class PushStateStore internal constructor(private val file: File) {
     }
 
     private fun write(disk: PushStateDisk) {
-        val temporary = File(file.parentFile, "${file.name}.tmp")
-        temporary.writeText(WIRE_JSON.encodeToString(PushStateDisk.serializer(), disk))
-        if (!temporary.renameTo(file)) {
-            file.writeText(temporary.readText())
+        val temporary = File(file.parentFile, "${file.name}.${UUID.randomUUID()}.tmp")
+        try {
+            RandomAccessFile(temporary, "rw").use { output ->
+                output.setLength(0L)
+                output.write(WIRE_JSON.encodeToString(PushStateDisk.serializer(), disk).toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            Files.move(
+                temporary.toPath(),
+                file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
             temporary.delete()
         }
     }
@@ -125,12 +156,13 @@ class PushStateStore internal constructor(private val file: File) {
     private fun isNewer(
         revision: Long,
         sentAtMillis: Long,
-        eventId: String,
         than: StoredActivity,
     ): Boolean {
-        if (revision != than.revision) return revision > than.revision
         if (sentAtMillis != than.sentAtMillis) return sentAtMillis > than.sentAtMillis
-        return eventId > than.eventId
+        if (revision != than.revision) return revision > than.revision
+        // Equal authority means the first event already received wins. Activity
+        // revisions restart when the host process does, so revision cannot lead.
+        return false
     }
 
     private companion object {
