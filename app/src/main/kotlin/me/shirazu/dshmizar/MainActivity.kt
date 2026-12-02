@@ -1,10 +1,14 @@
 package me.shirazu.dshmizar
 
 import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,10 +18,25 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.shirazu.dshmizar.push.EXTRA_SESSION_ID
 import me.shirazu.dshmizar.push.Notifications
+import me.shirazu.dshmizar.push.PushApprovalExecutor
+import me.shirazu.dshmizar.push.PushApprovalResult
+import me.shirazu.dshmizar.push.PushApprovalTarget
+import me.shirazu.dshmizar.push.PushNavigationTarget
+import me.shirazu.dshmizar.push.PushNotificationExtras
+import me.shirazu.dshmizar.push.PushPairIdentity
+import me.shirazu.dshmizar.push.pushIdentity
+import me.shirazu.dshmizar.push.pushStateStore
+import me.shirazu.dshmizar.store.EncryptedCredentialStore
+import me.shirazu.dshmizar.store.FileSessionIndexStore
 import me.shirazu.dshmizar.ui.MizarTheme
 import me.shirazu.dshmizar.ui.RootScreen
+import me.shirazu.mizar.kit.ApprovalOutcome
 
 /**
  * The single activity.
@@ -33,8 +52,22 @@ class MainActivity : ComponentActivity() {
     /** A pairing or sign-in URI the UI has not consumed yet. */
     private var incomingUri by mutableStateOf<String?>(null)
 
+    private var awaitingPushApproval: PushApprovalTarget? = null
+    private val pushState by lazy { pushStateStore(applicationContext) }
+
     private val requestNotifications =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* refused is fine */ }
+
+    private val confirmPushApproval =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val target = awaitingPushApproval
+            awaitingPushApproval = null
+            if (target != null && result.resultCode == Activity.RESULT_OK) {
+                executePushApproval(target)
+            } else if (target != null) {
+                Toast.makeText(this, R.string.push_approval_cancelled, Toast.LENGTH_SHORT).show()
+            }
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,6 +125,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readIntent(intent: Intent?) {
+        if (intent?.hasExtra(PushNotificationExtras.SCHEMA) == true) {
+            readPushIntent(intent)
+            return
+        }
         val uri = intent?.data
         when {
             // Split by host: every mizar:// link used to be treated as a pairing
@@ -101,9 +138,161 @@ class MainActivity : ComponentActivity() {
             uri?.scheme == "mizar" &&
                 (uri.host == "pair" || uri.host == "auth" || uri.host == "account" || uri.host == "github") ->
                 incomingUri = uri.toString()
-            else -> intent?.getStringExtra(EXTRA_SESSION_ID)?.let { model.selectSession(it) }
+            else -> intent?.getStringExtra(EXTRA_SESSION_ID)?.let(::openLegacySession)
         }
     }
+
+    private fun readPushIntent(intent: Intent) {
+        val target = intent.pushNavigationTarget() ?: return
+        val outcome = intent.getStringExtra(PushNotificationExtras.APPROVAL_OUTCOME)
+            ?.let { wire -> ApprovalOutcome.entries.firstOrNull { it.wire == wire } }
+        val requestId = target.requestId
+        if (outcome == null || requestId == null) {
+            openNamespacedPush(target)
+            return
+        }
+
+        val approval = PushApprovalTarget(
+            identity = target.identity,
+            eventId = target.eventId,
+            sessionId = target.sessionId,
+            requestId = requestId,
+            outcome = outcome,
+        )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            // API 26-30 have no native credential-confirmation contract suitable
+            // for this flow. Land on the detailed approval card instead.
+            Toast.makeText(this, R.string.push_approval_review, Toast.LENGTH_SHORT).show()
+            openNamespacedPush(target)
+            return
+        }
+
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        val confirmation = keyguard
+            ?.takeIf { it.isDeviceSecure }
+            ?.createConfirmDeviceCredentialIntent(
+                getString(R.string.push_approval_auth_title),
+                getString(R.string.push_approval_auth_detail),
+            )
+        if (confirmation == null) {
+            Toast.makeText(this, R.string.push_approval_review, Toast.LENGTH_SHORT).show()
+            openNamespacedPush(target)
+            return
+        }
+        awaitingPushApproval = approval
+        confirmPushApproval.launch(confirmation)
+    }
+
+    private fun openNamespacedPush(target: PushNavigationTarget) {
+        if (!pushState.claimNavigation(target.identity, target.eventId)) return
+        model.openPushSession(target.identity, target.sessionId)
+    }
+
+    private fun executePushApproval(target: PushApprovalTarget) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                PushApprovalExecutor(applicationContext).execute(target)
+            }
+            val message = when (result) {
+                PushApprovalResult.Answered -> R.string.push_approval_answered
+                PushApprovalResult.AlreadyHandled -> R.string.push_approval_already_handled
+                PushApprovalResult.NotPending -> R.string.push_approval_expired
+                PushApprovalResult.NeedsReview -> R.string.push_approval_review
+                PushApprovalResult.PairingMissing,
+                PushApprovalResult.HostUnreachable,
+                is PushApprovalResult.Failed,
+                -> R.string.push_approval_unavailable
+            }
+            Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show()
+            if (result == PushApprovalResult.NeedsReview) {
+                val target = PushNavigationTarget(
+                    identity = target.identity,
+                    eventId = target.eventId,
+                    sessionId = target.sessionId,
+                    requestId = target.requestId,
+                )
+                openNamespacedPush(target)
+            }
+        }
+    }
+
+    /**
+     * Old relay messages contain only a session id. Route only when every local
+     * record points at one computer. Multiple possible hosts get an explicit picker.
+     */
+    private fun openLegacySession(sessionId: String) {
+        lifecycleScope.launch {
+            val credentials = EncryptedCredentialStore(applicationContext)
+            val indexStore = FileSessionIndexStore(applicationContext)
+            val hosts = credentials.loadAll()
+            if (hosts.isEmpty()) return@launch
+
+            val live = model.state.value
+            val liveCandidate = live.host?.takeIf { host ->
+                live.sessions.any { it.sessionId == sessionId }
+            }
+            val candidates = buildList {
+                if (liveCandidate != null) add(liveCandidate)
+                for (host in hosts) {
+                    if (host.hostId in map { it.hostId }) continue
+                    val index = indexStore.load(host.hostId) ?: continue
+                    if (index.sessions.any { it.sessionId == sessionId }) add(host)
+                }
+            }
+
+            when {
+                candidates.size == 1 -> {
+                    val host = candidates.single()
+                    model.openPushSession(host.pushIdentity(), sessionId)
+                }
+
+                candidates.isEmpty() && hosts.size == 1 -> {
+                    model.openPushSession(hosts.single().pushIdentity(), sessionId)
+                }
+
+                candidates.isEmpty() -> chooseLegacyHost(hosts)
+                else -> AlertDialog.Builder(this@MainActivity)
+                    .setTitle(R.string.push_choose_host)
+                    .setItems(
+                        candidates.map { "${it.displayName} · $sessionId" }.toTypedArray(),
+                    ) { _, index ->
+                        val host = candidates[index]
+                        model.openPushSession(host.pushIdentity(), sessionId)
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
+            }
+        }
+    }
+
+    private fun chooseLegacyHost(hosts: List<me.shirazu.mizar.kit.PairedHost>) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.push_choose_host)
+            .setItems(hosts.map { it.displayName }.toTypedArray()) { _, index ->
+                model.openPushSession(hosts[index].pushIdentity(), null)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun Intent.pushNavigationTarget(): PushNavigationTarget? {
+        if (getStringExtra(PushNotificationExtras.SCHEMA) != me.shirazu.dshmizar.push.ANDROID_PUSH_SCHEMA) {
+            return null
+        }
+        val server = requiredPushExtra(PushNotificationExtras.SERVER) ?: return null
+        val hostId = requiredPushExtra(PushNotificationExtras.HOST_ID) ?: return null
+        val deviceId = requiredPushExtra(PushNotificationExtras.DEVICE_ID) ?: return null
+        val eventId = requiredPushExtra(PushNotificationExtras.EVENT_ID) ?: return null
+        return PushNavigationTarget(
+            identity = PushPairIdentity(server, hostId, deviceId),
+            eventId = eventId,
+            sessionId = getStringExtra(PushNotificationExtras.SESSION_ID)?.takeIf { it.isNotBlank() },
+            requestId = getStringExtra(PushNotificationExtras.REQUEST_ID)?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun Intent.requiredPushExtra(key: String): String? =
+        getStringExtra(key)?.takeIf { it.isNotBlank() }
 
     /**
      * Ask for notification permission once, where the operator can see why.

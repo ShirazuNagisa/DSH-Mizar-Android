@@ -57,6 +57,8 @@ import me.shirazu.dshmizar.domain.SocketSettingsLink
 import me.shirazu.dshmizar.domain.PreferencesCoordinator
 import me.shirazu.dshmizar.domain.storedPreferences
 import me.shirazu.dshmizar.push.PushTokens
+import me.shirazu.dshmizar.push.PushPairIdentity
+import me.shirazu.dshmizar.push.pushIdentity
 import me.shirazu.dshmizar.push.ConnectionService
 import me.shirazu.dshmizar.push.LiveTurn
 import me.shirazu.dshmizar.push.LiveTurnCommands
@@ -2750,13 +2752,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             // this field: without it the token would be sent to Apple.
                             put("platform", "android")
                             put("locale", java.util.Locale.getDefault().toLanguageTag())
+                            put("androidPushVersion", 1)
                         },
                     )
                 }
             }
             runCatching {
-                socket.call<AcceptanceResult>("push.presence", buildJsonObject { put("foreground", true) })
+                socket.call<AcceptanceResult>("push.presence", buildJsonObject { put("foreground", foreground) })
             }
+        }
+    }
+
+    /**
+     * Locate an app-rendered notification using its complete paired identity.
+     *
+     * The selected host is changed only after the local pairing record matches the
+     * server/host/device triple. A notification naming an old or foreign pairing
+     * cannot move the current screen to another computer.
+     */
+    fun openPushSession(identity: PushPairIdentity, sessionId: String?) {
+        reconnect.cancel()
+        viewModelScope.launch {
+            val host = credentials.loadAll().singleOrNull { it.pushIdentity() == identity } ?: return@launch
+            val alreadyLive = _state.value.host?.hostId == identity.hostId &&
+                ownership.current != null &&
+                _state.value.welcome?.deviceId == identity.deviceId
+            if (!alreadyLive) {
+                _state.update {
+                    it.copy(
+                        host = host,
+                        phase = Phase.CONNECTING,
+                        selectedSessionId = null,
+                        sessions = emptyList(),
+                        groups = emptyList(),
+                        titles = emptyMap(),
+                        conversation = emptyList(),
+                        turns = emptyList(),
+                        stats = null,
+                        problem = null,
+                        pendingNameHostId = null,
+                    )
+                }
+                connect(host)
+            }
+            val welcome = _state.value.welcome
+            if (_state.value.host?.hostId != identity.hostId || welcome?.deviceId != identity.deviceId) {
+                return@launch
+            }
+            if (sessionId != null) selectSession(sessionId)
+            interactions.refresh()
         }
     }
 

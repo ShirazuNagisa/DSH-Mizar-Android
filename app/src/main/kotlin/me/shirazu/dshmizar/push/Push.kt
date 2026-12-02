@@ -17,10 +17,10 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import me.shirazu.dshmizar.MainActivity
 import me.shirazu.dshmizar.R
-import me.shirazu.dshmizar.store.ActivityStore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -198,21 +198,14 @@ class MizarMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        val title = message.notification?.title ?: message.data["kind"] ?: "DSH-Mizar"
-        val body = message.notification?.body ?: ""
-        // Both keys are strings by protocol: FCM refuses a data payload whose values
-        // are not, so the host stringifies them.
-        val sessionId = message.data["sessionId"]?.takeIf { it.isNotEmpty() }
-        // The relay pushes the same four categories the local paths produce. The
-        // operator's switches must silence these too, or a category turned off still
-        // arrives whenever the app happens to be suspended.
-        val store = ActivityStore(this)
-        when (message.data["kind"]) {
-            "approval" -> if (!store.notifyApprovals()) return
-            "question" -> if (!store.notifyQuestions()) return
-            "turn-complete" -> if (!store.notifyCompleted() && !store.notifyInterrupted()) return
+        if (!message.data.containsKey("schema")) {
+            // Old Android registrations keep receiving notification+data. The
+            // existing renderer and preference rules remain the compatibility path.
+            AndroidPushRouter(this).receiveLegacy(message)
+            return
         }
-        Notifications.ensureChannel(this)
-        Notifications.show(this, title, body, sessionId)
+        runBlocking(Dispatchers.IO) {
+            AndroidPushRouter(this@MizarMessagingService).receive(message.data)
+        }
     }
 }
