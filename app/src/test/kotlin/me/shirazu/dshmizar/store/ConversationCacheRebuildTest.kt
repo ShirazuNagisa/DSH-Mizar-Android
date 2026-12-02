@@ -8,7 +8,10 @@ import me.shirazu.mizar.kit.jsonString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 
 class ConversationCacheRebuildTest {
@@ -44,6 +47,43 @@ class ConversationCacheRebuildTest {
             assertEquals("kept", cacheText(cache, "keep"))
             assertNull(cache.load("host", "stale"))
             assertEquals("other-host", cacheText(cache, "elsewhere", host = "other"))
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `atomic replacement failure throws and keeps the confirmed old page`() {
+        runBlocking {
+            val directory = Files.createTempDirectory("conversation-atomic-failure").toFile()
+            var failMove = false
+            val cache = ConversationCache(
+                directory = directory,
+                log = {},
+                moveAtomically = { source, target ->
+                    if (failMove) throw IOException("simulated atomic move failure")
+                    Files.move(
+                        source.toPath(),
+                        target.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    )
+                },
+            )
+            cache.replace("host", "session", page("session", "confirmed-old"))
+            failMove = true
+
+            try {
+                cache.replace("host", "session", page("session", "unconfirmed-new"))
+                fail()
+            } catch (_: IOException) {
+                // The rebuild caller must see the failed replacement.
+            }
+
+            assertEquals("confirmed-old", cacheText(cache, "session"))
+            assertTrue(
+                "the same-directory temporary file must be cleaned up",
+                File(directory, "host").listFiles().orEmpty().none { it.name.endsWith(".tmp") },
+            )
             directory.deleteRecursively()
         }
     }

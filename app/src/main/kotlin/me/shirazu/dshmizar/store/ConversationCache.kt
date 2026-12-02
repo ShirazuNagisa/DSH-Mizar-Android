@@ -11,6 +11,10 @@ import kotlinx.serialization.json.JsonElement
 import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionStatsResult
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * The last transcript and figures this phone read for one session.
@@ -33,12 +37,14 @@ data class CachedConversation(
 
 class ConversationCache internal constructor(
     private val directory: File,
+    private val moveAtomically: (File, File) -> Unit = ::atomicallyMove,
     private val log: (String) -> Unit,
 ) {
 
     constructor(context: Context) : this(
-        File(context.filesDir, "conversation-cache"),
-        { message -> Log.i(TAG, message) },
+        directory = File(context.filesDir, "conversation-cache"),
+        moveAtomically = ::atomicallyMove,
+        log = { message -> Log.i(TAG, message) },
     )
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -150,12 +156,22 @@ class ConversationCache internal constructor(
 
     private fun write(hostId: String, sessionId: String, snapshot: CachedConversation) {
         val target = fileFor(hostId, sessionId)
-        target.parentFile?.mkdirs()
-        val temporary = File(target.parentFile, target.name + ".tmp")
-        temporary.writeText(json.encodeToString(snapshot))
-        if (!temporary.renameTo(target)) {
-            target.delete()
-            temporary.renameTo(target)
+        val parent = target.parentFile
+            ?: throw IOException("the conversation cache has no parent directory")
+        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+            throw IOException("the conversation cache directory could not be created")
+        }
+        val temporary = File.createTempFile("${target.name}.", ".tmp", parent)
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(json.encodeToString(snapshot).toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            moveAtomically(temporary, target)
+        } finally {
+            if (temporary.exists() && !temporary.delete()) {
+                log("cache temporary file cleanup failed for $sessionId")
+            }
         }
     }
 
@@ -168,4 +184,13 @@ class ConversationCache internal constructor(
         const val TAG = "mizar-notify"
         const val MAX_RECORDS = 400
     }
+}
+
+private fun atomicallyMove(source: File, target: File) {
+    Files.move(
+        source.toPath(),
+        target.toPath(),
+        StandardCopyOption.ATOMIC_MOVE,
+        StandardCopyOption.REPLACE_EXISTING,
+    )
 }
