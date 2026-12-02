@@ -50,6 +50,19 @@ class RootFlowTest {
     }
 
     @Test
+    fun `a verified self-hosted relay bypasses the official account gate`() {
+        assertEquals(
+            RootFlow.Stage.CONTENT,
+            RootFlow.stage(
+                onboardingOpen = false,
+                accountPhase = AccountPhase.READY,
+                signedIn = false,
+                selfHosted = true,
+            ),
+        )
+    }
+
+    @Test
     fun `an unreachable account service still counts as signed in when a session exists`() {
         // A phone on a train keeps its account: the gate is about attribution, not
         // about reachability.

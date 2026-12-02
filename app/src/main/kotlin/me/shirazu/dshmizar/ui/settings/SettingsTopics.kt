@@ -63,6 +63,11 @@ enum class SettingsTopic(
         R.string.shell_topic_account_summary,
         Icons.Default.Person,
     ),
+    SERVER(
+        R.string.shell_topic_server,
+        R.string.shell_topic_server_summary,
+        Icons.Default.Public,
+    ),
     NOTIFICATIONS(
         R.string.shell_topic_notifications,
         R.string.shell_topic_notifications_summary,

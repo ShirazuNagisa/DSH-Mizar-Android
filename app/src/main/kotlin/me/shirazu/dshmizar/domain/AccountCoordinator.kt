@@ -44,6 +44,8 @@ internal class AccountCoordinator(
     private val openBrowser: (String) -> Boolean,
     private val onIdentityChanged: () -> Unit,
     private val onPlanChanged: () -> Unit,
+    /** A server-owned computer was removed and its local selection must move. */
+    private val onDeviceRemoved: (String) -> Unit = {},
     /** The account's computer directory, when the build carries one. */
     private val desktopsApi: me.shirazu.mizar.kit.account.AccountDesktopsApi? = null,
 ) {
@@ -84,10 +86,29 @@ internal class AccountCoordinator(
         withContext(Dispatchers.IO) { accounts.installId }
         val stored = runCatching { accounts.load() }.getOrNull()
         if (stored == null) {
-            store.update { it.copy(account = it.account.copy(phase = AccountPhase.READY)) }
+            store.update {
+                it.copy(
+                    account = it.account.copy(
+                        phase = AccountPhase.READY,
+                        desktops = emptyList(),
+                        desktopsLoading = false,
+                        desktopsError = null,
+                    ),
+                )
+            }
             return
         }
-        store.update { it.copy(account = it.account.copy(phase = AccountPhase.READY, session = stored)) }
+        store.update {
+            it.copy(
+                account = it.account.copy(
+                    phase = AccountPhase.READY,
+                    session = stored,
+                    desktops = emptyList(),
+                    desktopsLoading = false,
+                    desktopsError = null,
+                ),
+            )
+        }
         // The refresh is deliberately not awaited: connecting to the computer must
         // not wait on an account service that may be slow or unreachable.
         scope.launch { refreshNow(silent = true) }
@@ -126,8 +147,18 @@ internal class AccountCoordinator(
             if (error.requiresReauthentication) {
                 runCatching { accounts.clear() }
                 store.update {
-                    it.copy(account = it.account.copy(phase = AccountPhase.READY, session = null, notice = null))
+                    it.copy(
+                        account = it.account.copy(
+                            phase = AccountPhase.READY,
+                            session = null,
+                            notice = null,
+                            desktops = emptyList(),
+                            desktopsLoading = false,
+                            desktopsError = null,
+                        ),
+                    )
                 }
+                onIdentityChanged()
             } else {
                 // Unreachable is not signed out: the cached profile stays on screen.
                 store.update {
@@ -341,6 +372,9 @@ internal class AccountCoordinator(
                     resetChallenge = null,
                     pendingRegistration = null,
                     registerChallenge = null,
+                    desktops = emptyList(),
+                    desktopsLoading = false,
+                    desktopsError = null,
                 ),
             )
         }
@@ -450,11 +484,52 @@ internal class AccountCoordinator(
                         notice = null,
                         error = null,
                         handoffEntry = false,
+                        desktops = emptyList(),
+                        desktopsLoading = false,
+                        desktopsError = null,
                     ),
                 )
             }
             runCatching { api.logout(session.token) }
             onIdentityChanged()
+        }
+    }
+
+    /**
+     * Remove another device and read the profile and computer directory again.
+     *
+     * This install can leave only through [logout]. The UI hides that action and
+     * the service also refuses a request to remove the current device.
+     */
+    fun removeDevice(deviceId: String) {
+        val session = store.state.value.account.session ?: return
+        val target = deviceId.trim()
+        if (target.isEmpty() || target == accounts.installId || store.state.value.account.working) return
+        scope.launch {
+            store.update { it.copy(account = it.account.copy(working = true, error = null)) }
+            try {
+                api.removeDevice(session.token, target)
+                val user = api.me(session.token, accounts.installId)
+                val updated = session.copy(profile = user, savedAtMillis = System.currentTimeMillis())
+                accounts.save(updated)
+                store.update {
+                    it.copy(
+                        account = it.account.copy(
+                            phase = AccountPhase.READY,
+                            session = updated,
+                            desktops = emptyList(),
+                            working = false,
+                            error = null,
+                        ),
+                    )
+                }
+                onDeviceRemoved(target)
+                loadDesktops()
+            } catch (error: Throwable) {
+                store.update {
+                    it.copy(account = it.account.copy(working = false, error = messageFor(error)))
+                }
+            }
         }
     }
 
@@ -482,6 +557,9 @@ internal class AccountCoordinator(
                         working = false,
                         error = null,
                         handoffEntry = false,
+                        desktops = emptyList(),
+                        desktopsLoading = false,
+                        desktopsError = null,
                     ),
                 )
             }

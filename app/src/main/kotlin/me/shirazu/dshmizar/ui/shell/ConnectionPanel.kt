@@ -81,6 +81,8 @@ fun ConnectionPanel(
                 stringResource(R.string.connection_poll),
                 if (state.isLocalNetwork) {
                     stringResource(R.string.poll_lan)
+                    } else if (state.isSelfHosted) {
+                        stringResource(R.string.poll_self_hosted)
                 } else {
                     stringResource(R.string.poll_relay)
                 },
@@ -93,7 +95,10 @@ fun ConnectionPanel(
                 LatencyChart(history)
             }
             state.host?.let { host ->
-                RowValue(stringResource(R.string.connection_route), routeText(host))
+                RowValue(
+                    stringResource(R.string.connection_route),
+                    routeText(host, selfHosted = state.isSelfHosted),
+                )
             }
         }
     }
@@ -161,8 +166,10 @@ private fun statusText(state: UiState): String = when {
 }
 
 @Composable
-private fun routeText(host: PairedHost): String {
-    val relay = stringResource(R.string.route_relay)
+private fun routeText(host: PairedHost, selfHosted: Boolean): String {
+    val relay = stringResource(
+        if (selfHosted) R.string.route_self_hosted else R.string.route_relay,
+    )
     val direct = stringResource(R.string.route_direct)
     return host.endpoints.joinToString(" · ") { endpoint ->
         when (endpoint) {

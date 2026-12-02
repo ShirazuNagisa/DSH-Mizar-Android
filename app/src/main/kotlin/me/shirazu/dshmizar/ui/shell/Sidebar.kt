@@ -116,7 +116,7 @@ fun Sidebar(
     shell: ShellState,
 ) {
     var query by remember { mutableStateOf("") }
-    val hostId = state.host?.hostId
+    val hostId = state.host?.storageKey
     var expanded by remember(hostId) { mutableStateOf(shell.expanded(hostId)) }
 
     // Which sessions have something waiting, for the raised-hand badges.
@@ -513,6 +513,7 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
         val route = when {
             !connected -> state.host?.displayName ?: ""
             state.isLocalNetwork -> stringResource(R.string.connection_via_lan)
+            state.isSelfHosted -> stringResource(R.string.connection_via_self_hosted)
             else -> stringResource(R.string.connection_via_relay)
         }
         Row(
@@ -668,6 +669,8 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
             localAgentActive = state.localAgentActive,
             onUseLocalAgent = { model.useLocalAgent() },
             onLeaveLocalAgent = { model.leaveLocalAgent() },
+            onVerifyServer = { model.verifyAndApplyServer(it) },
+            onServerDraftChanged = { model.serverDraftChanged(it) },
             initialTopic = initialTopic,
         )
     }

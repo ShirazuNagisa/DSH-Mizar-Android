@@ -15,6 +15,8 @@
     <string name="shell_settings_copied">Copied</string>
     <string name="shell_topic_account">Account</string>
     <string name="shell_topic_account_summary">Who is signed in, and the plan it pays for.</string>
+    <string name="shell_topic_server">Relay server</string>
+    <string name="shell_topic_server_summary">Official account relay, or your own HTTPS server.</string>
     <string name="shell_topic_notifications">Notifications &amp; Live Activity</string>
     <string name="shell_topic_notifications_summary">Notification kinds, the running-turn card and haptics.</string>
     <string name="shell_topic_sending">Sending Preferences</string>
@@ -105,6 +107,10 @@
     <string name="shell_onboarding_account_keep_note">You can continue without signing in again. Your account and your settings are kept.</string>
 
     <string name="shell_onboarding_welcome_title">Welcome to DSH-Mizar</string>
+    <string name="shell_onboarding_server_title">Choose your relay</string>
+    <string name="shell_onboarding_server_subtitle">Use the official account service, or connect to your own DSH-Mizar relay.</string>
+    <string name="shell_onboarding_server_note">A self-hosted relay has no account, plan or background push. Its HTTPS address and health are checked before use.</string>
+    <string name="shell_onboarding_alerts_self_hosted">This self-hosted relay does not carry background push. You can still use the app and its foreground alerts.</string>
     <string name="shell_onboarding_welcome_subtitle">Your computer does the work. This phone stays in control.</string>
     <string name="shell_onboarding_feature_computer_title">Your computer runs the agent</string>
     <string name="shell_onboarding_feature_computer_detail">Sessions, files and models stay on your Mac or PC.</string>

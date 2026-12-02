@@ -1,5 +1,8 @@
 package me.shirazu.dshmizar.ui.onboarding
 
+import me.shirazu.mizar.kit.ServerMode
+import me.shirazu.mizar.kit.ServerSelection
+
 /**
  * The first-run guide's state machine, with no Compose and no Android in it.
  *
@@ -31,6 +34,7 @@ package me.shirazu.dshmizar.ui.onboarding
 /** One page of the guide, in the order they are read. */
 enum class OnboardingStep {
     WELCOME,
+    SERVER,
     DESKTOP,
     ACCOUNT,
     NETWORK,
@@ -45,15 +49,22 @@ enum class OnboardingStep {
     val number: Int get() = ordinal + 1
 
     companion object {
-        /** Nine pages, and the count is read from the enum so they cannot drift. */
+        /** All pages; a self-hosted guide hides the official-only pages. */
         val count: Int = entries.size
 
         /** The page after this one, or `null` on the summary. */
-        fun next(step: OnboardingStep): OnboardingStep? = entries.getOrNull(step.ordinal + 1)
+        fun next(step: OnboardingStep, mode: ServerMode = ServerMode.OFFICIAL): OnboardingStep? =
+            entries.drop(step.ordinal + 1).firstOrNull { it.isVisible(mode) }
 
         /** The page before this one, or `null` on the welcome. */
-        fun previous(step: OnboardingStep): OnboardingStep? = entries.getOrNull(step.ordinal - 1)
+        fun previous(step: OnboardingStep, mode: ServerMode = ServerMode.OFFICIAL): OnboardingStep? =
+            entries.take(step.ordinal).lastOrNull { it.isVisible(mode) }
+
+        fun isVisible(step: OnboardingStep, mode: ServerMode): Boolean =
+            mode == ServerMode.OFFICIAL || step !in setOf(ACCOUNT, PLAN)
     }
+
+    fun isVisible(mode: ServerMode): Boolean = isVisible(this, mode)
 }
 
 /** The account, as the guide draws it. Required by the time the guide is walked. */
@@ -97,6 +108,10 @@ data class OnboardingState(
      * nothing else: the settings it already has are what the summary will show.
      */
     val isUpdate: Boolean = false,
+    val server: ServerSelection = ServerSelection.official,
+    val serverReady: Boolean = true,
+    val serverVerifying: Boolean = false,
+    val serverError: String? = null,
     val account: OnboardingAccount = OnboardingAccount(),
     /** The Android settings value; the guide's network page is the Settings switch. */
     val localNetworkFirst: Boolean = false,
@@ -118,13 +133,17 @@ data class OnboardingState(
     val refresh: OnboardingRefresh = OnboardingRefresh(),
 ) {
     /** How many pages the progress line draws. */
-    val count: Int get() = OnboardingStep.count
+    val visibleSteps: List<OnboardingStep>
+        get() = OnboardingStep.entries.filter { it.isVisible(server.mode) }
 
-    /** The 1-based page number for the "3 / 9" line. */
-    val number: Int get() = step.number
+    /** How many pages this server mode actually walks. */
+    val count: Int get() = visibleSteps.size
+
+    /** The 1-based page number within the current server mode's visible pages. */
+    val number: Int get() = visibleSteps.indexOf(step).takeIf { it >= 0 }?.plus(1) ?: step.number
 
     /** A back control exists on every page but the first. */
-    val canGoBack: Boolean get() = step != OnboardingStep.WELCOME
+    val canGoBack: Boolean get() = step != visibleSteps.first()
 
     /**
      * Whether the footer's button works.
@@ -136,20 +155,21 @@ data class OnboardingState(
      */
     val canAdvance: Boolean
         get() = when (step) {
+            OnboardingStep.SERVER -> serverReady && !serverVerifying
             OnboardingStep.ACCOUNT -> account.signedIn || isUpdate
             else -> true
         }
 
     /** The footer's label: the last page starts the app, every other page continues. */
-    val isLastStep: Boolean get() = step == OnboardingStep.SUMMARY
+    val isLastStep: Boolean get() = step == visibleSteps.last()
 
     /** The page after this one, clamped on the summary. */
     fun advance(): OnboardingState =
-        OnboardingStep.next(step)?.let { copy(step = it) } ?: this
+        OnboardingStep.next(step, server.mode)?.let { copy(step = it) } ?: this
 
     /** The page before this one, clamped on the welcome. */
     fun back(): OnboardingState =
-        OnboardingStep.previous(step)?.let { copy(step = it) } ?: this
+        OnboardingStep.previous(step, server.mode)?.let { copy(step = it) } ?: this
 
     /** Jump to one page; used by tests and by a resume that remembers the page. */
     fun at(step: OnboardingStep): OnboardingState = copy(step = step)
@@ -167,6 +187,10 @@ data class OnboardingActions(
     /** The footer's Continue / Start, and the only way forward. */
     val onNext: () -> Unit = {},
     val onBack: () -> Unit = {},
+    /** Verify and commit the server choice from the relevant page or Settings. */
+    val onVerifyServer: (ServerSelection) -> Unit = {},
+    /** Editing a verified choice makes it unverified until the button is pressed. */
+    val onServerDraftChanged: (ServerSelection) -> Unit = {},
     /** Written when the summary is left: the guide is done. */
     val onFinish: () -> Unit = {},
     /** The desktop page's two buttons. */

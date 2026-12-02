@@ -12,6 +12,8 @@
     <string name="shell_settings_copied">已复制</string>
     <string name="shell_topic_account">账户</string>
     <string name="shell_topic_account_summary">谁已登录，以及这个账户买的计划。</string>
+    <string name="shell_topic_server">中继服务器</string>
+    <string name="shell_topic_server_summary">使用官方账号中继，或你自己的 HTTPS 服务器。</string>
     <string name="shell_topic_notifications">通知与实时活动</string>
     <string name="shell_topic_notifications_summary">通知种类、运行轮次卡片与震动反馈。</string>
     <string name="shell_topic_sending">消息发送偏好</string>
@@ -102,6 +104,10 @@
     <string name="shell_onboarding_account_keep_note">可以直接继续，不必重新登录。账户与设置都会保留。</string>
 
     <string name="shell_onboarding_welcome_title">欢迎使用 DSH-Mizar</string>
+    <string name="shell_onboarding_server_title">选择中继服务器</string>
+    <string name="shell_onboarding_server_subtitle">使用官方账号服务，或连接你自己的 DSH-Mizar 中继。</string>
+    <string name="shell_onboarding_server_note">自建中继不使用官方账号、套餐或后台推送。使用前会校验 HTTPS 地址和 healthz。</string>
+    <string name="shell_onboarding_alerts_self_hosted">此自建中继不提供后台推送。应用与前台提醒仍可正常使用。</string>
     <string name="shell_onboarding_welcome_subtitle">具体工作由电脑完成，这台手机负责掌控。</string>
     <string name="shell_onboarding_feature_computer_title">Agent 跑在你的电脑上</string>
     <string name="shell_onboarding_feature_computer_detail">会话、文件与模型都留在你的 Mac 或 PC 上。</string>

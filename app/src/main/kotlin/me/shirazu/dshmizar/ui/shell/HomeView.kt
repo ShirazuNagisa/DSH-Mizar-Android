@@ -104,7 +104,7 @@ fun HomeView(
     LaunchedEffect(Unit) { model.loadCatalogs() }
     // The usage history belongs to the computer, so it is read once per connection
     // rather than on every visit to the home screen.
-    LaunchedEffect(state.host?.hostId) {
+    LaunchedEffect(state.host?.storageKey) {
         if (state.host != null) model.loadUsageOverview()
     }
 

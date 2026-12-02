@@ -2,6 +2,7 @@ package me.shirazu.dshmizar.domain
 
 import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.ui.ThemeMode
+import me.shirazu.mizar.kit.ServerSelection
 
 /**
  * The stored switches on the settings screen.
@@ -62,7 +63,10 @@ interface Preferences {
  * it would otherwise write to exists -- the switches have to be in the first
  * [UiState] a screen ever sees, not in a second one a frame later.
  */
-internal fun storedPreferences(preferences: Preferences): UiState = UiState(
+internal fun storedPreferences(
+    preferences: Preferences,
+    server: ServerSelectionPreferences? = null,
+): UiState = UiState(
     themeMode = preferences.themeMode().toThemeMode(),
     quietHours = preferences.quietHours(),
     localNetworkFirst = preferences.localNetworkFirst(),
@@ -73,7 +77,13 @@ internal fun storedPreferences(preferences: Preferences): UiState = UiState(
     hapticsEnabled = preferences.hapticsEnabled(),
     slowTypewriter = preferences.slowTypewriter(),
     steerByDefault = preferences.steerByDefault(),
+    serverSelection = server?.serverSelection() ?: ServerSelection.official,
 )
+
+/** A read-only seam for the relay choice used by the first [UiState]. */
+interface ServerSelectionPreferences {
+    fun serverSelection(): ServerSelection
+}
 
 /**
  * The settings switches: what the operator turned on, kept for the next launch.

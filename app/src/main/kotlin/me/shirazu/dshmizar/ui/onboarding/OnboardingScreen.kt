@@ -81,9 +81,10 @@ import me.shirazu.dshmizar.ui.design.Corner
 import me.shirazu.dshmizar.ui.design.LocalReduceMotion
 import me.shirazu.dshmizar.ui.design.MizarMarkConnecting
 import me.shirazu.dshmizar.ui.design.Space
+import me.shirazu.dshmizar.ui.settings.ServerSettingsPanel
 
 /**
- * The first-run guide: nine pages, walked once and re-walked once per guide
+ * The first-run guide: walked once and re-walked once per guide
  * version, with the way out on every page.
  *
  * Ported from iOS `Views/Onboarding/OnboardingView.swift`, with the differences
@@ -204,7 +205,7 @@ private fun Progress(state: OnboardingState, onBack: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            for (step in OnboardingStep.entries) {
+            for (step in state.visibleSteps) {
                 val reached = step.ordinal <= state.step.ordinal
                 Box(
                     Modifier
@@ -294,6 +295,7 @@ private fun PageContent(step: OnboardingStep, state: OnboardingState, actions: O
     ) {
         when (step) {
             OnboardingStep.WELCOME -> WelcomePage()
+            OnboardingStep.SERVER -> ServerPage(state, actions)
             OnboardingStep.DESKTOP -> DesktopPage(actions)
             OnboardingStep.ACCOUNT -> AccountPage(state, actions)
             OnboardingStep.NETWORK -> NetworkPage(state, actions)
@@ -304,6 +306,27 @@ private fun PageContent(step: OnboardingStep, state: OnboardingState, actions: O
             OnboardingStep.SUMMARY -> SummaryPage(state)
         }
     }
+}
+
+// MARK: - Server
+
+@Composable
+private fun ServerPage(state: OnboardingState, actions: OnboardingActions) {
+    PageHeader(
+        icon = Icons.Default.Wifi,
+        title = stringResource(R.string.shell_onboarding_server_title),
+        subtitle = stringResource(R.string.shell_onboarding_server_subtitle),
+    )
+    Spacer(Modifier.height(Space.lg))
+    ServerSettingsPanel(
+        selection = state.server,
+        verifying = state.serverVerifying,
+        error = state.serverError,
+        onVerify = actions.onVerifyServer,
+        onDraftChanged = actions.onServerDraftChanged,
+    )
+    Spacer(Modifier.height(Space.md))
+    Note(stringResource(R.string.shell_onboarding_server_note))
 }
 
 // MARK: - Welcome
@@ -600,6 +623,10 @@ private fun AlertsPage(state: OnboardingState, actions: OnboardingActions) {
         subtitle = stringResource(R.string.shell_onboarding_alerts_subtitle),
     )
     Spacer(Modifier.height(Space.lg))
+    if (state.server.isSelfHosted) {
+        Note(stringResource(R.string.shell_onboarding_alerts_self_hosted))
+        return
+    }
     ToggleCard(
         icon = Icons.Default.Notifications,
         title = stringResource(R.string.shell_onboarding_alerts_notifications_title),

@@ -74,8 +74,8 @@ internal class SessionIndexCoordinator(
     }
 
     /** Read the stored index for a host, if there is one. */
-    suspend fun restore(hostId: String) {
-        indexStore.load(hostId)?.let { apply(it) }
+    suspend fun restore(hostKey: String) {
+        indexStore.load(hostKey)?.let { apply(it) }
     }
 
     /** Write what the list knows now, so the next launch opens on it. */
@@ -85,6 +85,7 @@ internal class SessionIndexCoordinator(
         indexStore.save(
             SessionIndex(
                 hostId = host.hostId,
+                storageKey = host.storageKey,
                 sessions = current.sessions,
                 titles = current.titles,
                 workspacePaths = current.workspacePaths.toList(),
@@ -162,8 +163,8 @@ internal class SessionIndexCoordinator(
         restoredOnce = true
         val current = store.state.value
         if (current.selectedSessionId != null) return
-        val hostId = current.host?.hostId ?: return
-        val last = lastSession(hostId) ?: return
+        val hostKey = current.host?.storageKey ?: return
+        val last = lastSession(hostKey) ?: return
         if (current.sessions.none { it.sessionId == last }) return
         openSession(last)
     }
