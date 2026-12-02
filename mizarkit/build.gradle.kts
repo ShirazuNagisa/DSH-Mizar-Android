@@ -24,6 +24,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty(
+        "mizar.stash.vectors",
+        rootProject.file("protocol/fixtures/stash/vectors.json").absolutePath,
+    )
     testLogging {
         events("failed")
         showStandardStreams = false
