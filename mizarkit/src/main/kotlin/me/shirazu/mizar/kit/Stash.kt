@@ -232,7 +232,6 @@ object StashEnvelope {
         aad: String,
         compatibilityOnly: Boolean = false,
     ): Cipher {
-        var lastFailure: Throwable? = null
         if (!compatibilityOnly) {
             for (transform in platformTransforms) {
                 try {
@@ -240,9 +239,7 @@ object StashEnvelope {
                         cipher.init(mode, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
                         cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
                     }
-                } catch (error: Throwable) {
-                    lastFailure = error
-                }
+                } catch (_: Throwable) {}
             }
         }
         for (transform in platformTransforms) {
@@ -251,11 +248,9 @@ object StashEnvelope {
                     cipher.init(mode, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
                     cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
                 }
-            } catch (error: Throwable) {
-                lastFailure = error
-            }
+            } catch (_: Throwable) {}
         }
-        throw StashException.CryptoUnavailable.also { it.initCause(lastFailure) }
+        throw StashException.CryptoUnavailable
     }
 }
 
