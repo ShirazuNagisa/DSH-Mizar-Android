@@ -3252,6 +3252,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var localInteractions: Job? = null
 
+    /** Open a short-lived settings connection to the local model configuration. */
+    fun newLocalModelSettingsSession(): me.shirazu.dshmizar.localagent.LocalModelSettingsSession =
+        me.shirazu.dshmizar.localagent.LocalModelSettingsSession(localAgent)
+
     /** Read the on-device agent's status for the picker, the settings page and the guide. */
     fun refreshLocalAgentStatus() {
         viewModelScope.launch {

@@ -76,6 +76,7 @@ dependencies {
     // Streaming host HTTP (`host.http`): the kernel's SSE parser consumes lines,
     // and OkHttp is the client the kit already ships (pairing, relay, sockets).
     implementation(libs.okhttp)
+    implementation(libs.androidx.security.crypto)
 
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
