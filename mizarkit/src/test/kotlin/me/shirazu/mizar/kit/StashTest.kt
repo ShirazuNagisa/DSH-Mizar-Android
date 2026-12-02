@@ -1,6 +1,7 @@
 package me.shirazu.mizar.kit
 
 import kotlinx.coroutines.runBlocking
+import com.sun.net.httpserver.HttpServer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -8,7 +9,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
+import java.net.InetSocketAddress
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -78,6 +81,29 @@ class StashTest {
                 vector.aad,
             )
             assertEquals(vector.plaintext, opened.toString(Charsets.UTF_8), vector.name)
+        }
+    }
+
+    @Test
+    fun `API 26 compatibility provider reproduces the same golden bytes`() {
+        assertTrue(StashEnvelope.hasCompatibilityProvider())
+        val credentials = credentials()
+        for (vector in vectors.envelopes) {
+            val sealed = StashEnvelope.sealWithCompatibilityProvider(
+                plaintext = vector.plaintext.toByteArray(),
+                key = credentials.key,
+                nonce = vector.nonce.hexBytes(),
+                aad = vector.aad,
+            )
+            assertEquals(vector.envelope, Base64.getEncoder().encodeToString(sealed), vector.name)
+            assertEquals(
+                vector.plaintext,
+                StashEnvelope.openWithCompatibilityProvider(
+                    envelope = sealed,
+                    key = credentials.key,
+                    aad = vector.aad,
+                ).toString(Charsets.UTF_8),
+            )
         }
     }
 
@@ -283,6 +309,79 @@ class StashTest {
         reloaded.acknowledge("host", "epoch-a", listOf("relay-id"))
         assertEquals(emptyList(), StashFileStore(directory).pendingAckIds("host", "epoch-a"))
         directory.deleteRecursively()
+    }
+
+    @Test
+    fun `stash transport refuses redirects and bounds reads without content length`() = runBlocking {
+        val stolenHits = AtomicInteger()
+        val target = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        target.createContext("/stolen") { exchange ->
+            stolenHits.incrementAndGet()
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        target.start()
+
+        val source = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        source.createContext("/redirect") { exchange ->
+            exchange.responseHeaders.add(
+                "Location",
+                "http://127.0.0.1:${target.address.port}/stolen",
+            )
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        source.createContext("/large") { exchange ->
+            exchange.sendResponseHeaders(200, 0)
+            exchange.responseBody.write(ByteArray(32) { it.toByte() })
+            exchange.close()
+        }
+        source.createContext("/declared") { exchange ->
+            exchange.sendResponseHeaders(200, 32)
+            exchange.responseBody.write(ByteArray(32) { it.toByte() })
+            exchange.close()
+        }
+        source.start()
+        try {
+            val transport = OkHttpStashTransport(
+                client = okhttp3.OkHttpClient.Builder()
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build(),
+                maxBodyBytes = 16,
+            )
+            val redirected = transport.execute(
+                method = "GET",
+                url = "http://127.0.0.1:${source.address.port}/redirect",
+                headers = mapOf(
+                    "authorization" to "Bearer account",
+                    "x-stash-cred" to "stash-credential",
+                ),
+            )
+            assertEquals(302, redirected.status)
+            assertEquals(0, stolenHits.get())
+
+            val error = runCatching {
+                transport.execute(
+                    method = "GET",
+                    url = "http://127.0.0.1:${source.address.port}/large",
+                    headers = emptyMap(),
+                )
+            }.exceptionOrNull()
+            assertEquals(StashException.ResponseTooLarge, error)
+
+            val declared = runCatching {
+                transport.execute(
+                    method = "GET",
+                    url = "http://127.0.0.1:${source.address.port}/declared",
+                    headers = emptyMap(),
+                )
+            }.exceptionOrNull()
+            assertEquals(StashException.ResponseTooLarge, declared)
+        } finally {
+            source.stop(0)
+            target.stop(0)
+        }
     }
 
     private class StubTransport(

@@ -16,9 +16,14 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import java.net.URI
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Base64
+import java.security.GeneralSecurityException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
@@ -33,7 +38,8 @@ import javax.crypto.spec.SecretKeySpec
 const val MIZAR_STASH_CAPABILITY: String = "stash.v1"
 
 /** Every capability this client advertises during `hello`. */
-val MIZAR_CLIENT_CAPABILITIES: List<String> = listOf(MIZAR_STASH_CAPABILITY)
+val MIZAR_CLIENT_CAPABILITIES: List<String>
+    get() = if (StashEnvelope.isSupported()) listOf(MIZAR_STASH_CAPABILITY) else emptyList()
 
 /** The room, token digest and two independent secrets derived from one pairing. */
 data class StashCredentials(
@@ -105,6 +111,31 @@ object StashEnvelope {
     const val NONCE_BYTES: Int = 12
     const val TAG_BYTES: Int = 16
     private const val HEADER_BYTES: Int = 2
+    private val platformTransforms = listOf(
+        "ChaCha20-Poly1305",
+        "ChaCha20/Poly1305/NoPadding",
+    )
+    private val compatibilityProvider by lazy { BouncyCastleProvider() }
+    @Volatile private var support: Boolean? = null
+
+    /**
+     * API 28 has the platform transform. API 26 and 27 fall back to the bundled
+     * Bouncy Castle provider, which is an audited implementation of RFC 7539.
+     */
+    fun isSupported(): Boolean = support ?: synchronized(this) {
+        support ?: run {
+            val found = runCatching {
+                initializeCipher(
+                    mode = Cipher.ENCRYPT_MODE,
+                    key = ByteArray(32),
+                    nonce = ByteArray(NONCE_BYTES),
+                    aad = "",
+                )
+            }.isSuccess
+            support = found
+            found
+        }
+    }
 
     fun aad(
         room: String,
@@ -123,22 +154,108 @@ object StashEnvelope {
         }
         val nonce = envelope.copyOfRange(HEADER_BYTES, HEADER_BYTES + NONCE_BYTES)
         val sealed = envelope.copyOfRange(HEADER_BYTES + NONCE_BYTES, envelope.size)
-        return runCatching {
-            val cipher = Cipher.getInstance("ChaCha20-Poly1305")
-            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
-            cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        return try {
+            val cipher = initializeCipher(Cipher.DECRYPT_MODE, key, nonce, aad)
             cipher.doFinal(sealed)
-        }.getOrElse { throw StashException.AuthenticationFailed }
+        } catch (_: AEADBadTagException) {
+            throw StashException.AuthenticationFailed
+        } catch (_: BadPaddingException) {
+            throw StashException.AuthenticationFailed
+        } catch (_: java.security.NoSuchAlgorithmException) {
+            throw StashException.CryptoUnavailable
+        } catch (_: java.security.NoSuchProviderException) {
+            throw StashException.CryptoUnavailable
+        } catch (_: java.security.InvalidKeyException) {
+            throw StashException.CryptoUnavailable
+        } catch (_: GeneralSecurityException) {
+            throw StashException.MalformedEnvelope
+        }
     }
 
     /** Used by tests and future producers. The app itself only opens envelopes. */
     fun seal(plaintext: ByteArray, key: ByteArray, nonce: ByteArray, aad: String): ByteArray {
         require(nonce.size == NONCE_BYTES)
-        val cipher = Cipher.getInstance("ChaCha20-Poly1305")
-        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
-        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        val cipher = initializeCipher(Cipher.ENCRYPT_MODE, key, nonce, aad)
         val sealed = cipher.doFinal(plaintext)
         return byteArrayOf(VERSION.toByte(), 0) + nonce + sealed
+    }
+
+    internal fun hasCompatibilityProvider(): Boolean =
+        runCatching {
+            initializeCipher(
+                mode = Cipher.ENCRYPT_MODE,
+                key = ByteArray(32),
+                nonce = ByteArray(NONCE_BYTES),
+                aad = "",
+                compatibilityOnly = true,
+            )
+        }.isSuccess
+
+    internal fun sealWithCompatibilityProvider(
+        plaintext: ByteArray,
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: String,
+    ): ByteArray {
+        require(nonce.size == NONCE_BYTES)
+        val cipher = initializeCipher(
+            mode = Cipher.ENCRYPT_MODE,
+            key = key,
+            nonce = nonce,
+            aad = aad,
+            compatibilityOnly = true,
+        )
+        return byteArrayOf(VERSION.toByte(), 0) + nonce + cipher.doFinal(plaintext)
+    }
+
+    internal fun openWithCompatibilityProvider(
+        envelope: ByteArray,
+        key: ByteArray,
+        aad: String,
+    ): ByteArray {
+        val nonce = envelope.copyOfRange(HEADER_BYTES, HEADER_BYTES + NONCE_BYTES)
+        val sealed = envelope.copyOfRange(HEADER_BYTES + NONCE_BYTES, envelope.size)
+        val cipher = initializeCipher(
+            mode = Cipher.DECRYPT_MODE,
+            key = key,
+            nonce = nonce,
+            aad = aad,
+            compatibilityOnly = true,
+        )
+        return cipher.doFinal(sealed)
+    }
+
+    private fun initializeCipher(
+        mode: Int,
+        key: ByteArray,
+        nonce: ByteArray,
+        aad: String,
+        compatibilityOnly: Boolean = false,
+    ): Cipher {
+        var lastFailure: Throwable? = null
+        if (!compatibilityOnly) {
+            for (transform in platformTransforms) {
+                try {
+                    return Cipher.getInstance(transform).also { cipher ->
+                        cipher.init(mode, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+                        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                    }
+                } catch (error: Throwable) {
+                    lastFailure = error
+                }
+            }
+        }
+        for (transform in platformTransforms) {
+            try {
+                return Cipher.getInstance(transform, compatibilityProvider).also { cipher ->
+                    cipher.init(mode, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+                    cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+                }
+            } catch (error: Throwable) {
+                lastFailure = error
+            }
+        }
+        throw StashException.CryptoUnavailable.also { it.initCause(lastFailure) }
     }
 }
 
@@ -254,8 +371,20 @@ sealed class StashException(message: String) : Exception(message) {
     data object AuthenticationFailed : StashException("the stash envelope did not authenticate")
     data object MalformedResponse : StashException("the stash response is malformed")
     data object ResponseTooLarge : StashException("the stash response exceeds the pull budget")
+    data object CryptoUnavailable : StashException("ChaCha20-Poly1305 is unavailable")
     data object IdentityMismatch : StashException("the stash bundle belongs to another identity")
     data class HttpStatus(val status: Int) : StashException("the stash endpoint answered $status")
+}
+
+/** Why one envelope could not become a usable replay. */
+sealed interface StashOpenResult {
+    data class Opened(val bundle: StashBundle) : StashOpenResult
+
+    /** This build can never use the letter, so a committed ACK may retire it. */
+    data class PermanentFailure(val reason: String) : StashOpenResult
+
+    /** The local crypto/key environment is temporarily unavailable; keep the letter. */
+    data class Deferred(val reason: String) : StashOpenResult
 }
 
 /** A transport boundary so tests never open a socket. */
@@ -275,8 +404,19 @@ data class StashHttpResponse(
 
 /** OkHttp implementation, with the same no-cache rule as the iOS client. */
 class OkHttpStashTransport(
-    private val client: OkHttpClient = OkHttpClient(),
+    client: OkHttpClient = OkHttpClient(),
+    private val maxBodyBytes: Long = STASH_MAX_RESPONSE_BYTES,
 ) : StashHttpTransport {
+    /**
+     * Stash headers include a device-scoped credential and, on official relays,
+     * account identity. Redirects are never allowed to carry either to another
+     * origin, even when the caller supplied a client that follows them.
+     */
+    private val client = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     override suspend fun execute(
         method: String,
         url: String,
@@ -293,9 +433,27 @@ class OkHttpStashTransport(
             )
             .build()
         client.newCall(request).execute().use { response ->
+            val declaredBytes = response.header("content-length")?.toLongOrNull()
+                ?: response.body?.contentLength()
+            if (declaredBytes != null && declaredBytes > maxBodyBytes) {
+                throw StashException.ResponseTooLarge
+            }
+            val body = response.body?.byteStream()?.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (output.size().toLong() + read > maxBodyBytes) {
+                        throw StashException.ResponseTooLarge
+                    }
+                    output.write(buffer, 0, read)
+                }
+                output.toByteArray()
+            } ?: ByteArray(0)
             StashHttpResponse(
                 status = response.code,
-                body = response.body?.bytes() ?: ByteArray(0),
+                body = body,
             )
         }
     }
@@ -351,7 +509,7 @@ class StashClient(
         )
         if (response.status == 404) return StashPullResult.NotAvailable
         if (response.status !in 200..299) throw StashException.HttpStatus(response.status)
-        if (response.body.size > MAX_PULL_BYTES) throw StashException.ResponseTooLarge
+        if (response.body.size > STASH_MAX_RESPONSE_BYTES) throw StashException.ResponseTooLarge
         val root = runCatching {
             WIRE_JSON.parseToJsonElement(response.body.toString(Charsets.UTF_8)).jsonObject
         }.getOrNull() ?: throw StashException.MalformedResponse
@@ -384,22 +542,38 @@ class StashClient(
      * unknown format instead of retrying it for seven days. Callers still keep
      * the raw id in their durable ACK queue.
      */
-    fun open(pulled: StashPulledEnvelope): StashBundle? {
-        if (canonicalIdentity(pulled.sessionId) == null) return null
-        val plaintext = runCatching {
+    fun openResult(pulled: StashPulledEnvelope): StashOpenResult {
+        if (canonicalIdentity(pulled.sessionId) == null) {
+            return StashOpenResult.PermanentFailure("invalid session binding")
+        }
+        val plaintext = try {
             StashEnvelope.open(pulled.envelope, credentials.key, aad(pulled))
-        }.getOrNull() ?: return null
-        val bundle = StashBundle.decode(plaintext) ?: return null
-        if (bundle.v != 1) return null
-        if (bundle.room != credentials.room) return null
-        if (bundle.hostId != hostId || bundle.deviceId != deviceId) return null
+        } catch (error: StashException.CryptoUnavailable) {
+            return StashOpenResult.Deferred(error.message.orEmpty())
+        } catch (error: StashException) {
+            return StashOpenResult.PermanentFailure(error.message.orEmpty())
+        }
+        val bundle = StashBundle.decode(plaintext)
+            ?: return StashOpenResult.PermanentFailure("malformed bundle")
+        if (bundle.v != 1) return StashOpenResult.PermanentFailure("unsupported bundle version")
+        if (bundle.room != credentials.room) return StashOpenResult.PermanentFailure("room mismatch")
+        if (bundle.hostId != hostId || bundle.deviceId != deviceId) {
+            return StashOpenResult.PermanentFailure("identity mismatch")
+        }
         // The relay id and the desktop's id intentionally need not be equal. The
         // fixture and existing producers keep both names; authentication already
         // binds this envelope to the relay id and creation time.
-        if (bundle.createdAt != pulled.createdAt) return null
-        if (bundle.turns.any { it.sessionId != pulled.sessionId }) return null
-        return bundle
+        if (bundle.createdAt != pulled.createdAt) {
+            return StashOpenResult.PermanentFailure("creation time mismatch")
+        }
+        if (bundle.turns.any { it.sessionId != pulled.sessionId }) {
+            return StashOpenResult.PermanentFailure("session mismatch")
+        }
+        return StashOpenResult.Opened(bundle)
     }
+
+    fun open(pulled: StashPulledEnvelope): StashBundle? =
+        (openResult(pulled) as? StashOpenResult.Opened)?.bundle
 
     suspend fun ack(bundleIds: Collection<String>) {
         val canonical = bundleIds.filter { it.isNotBlank() }.distinct()
@@ -425,10 +599,12 @@ class StashClient(
 
     private companion object {
         const val MAX_PULL = 32
-        const val MAX_PULL_BYTES = 2 * 1024 * 1024
         const val MAX_ENVELOPE_BYTES = 512 * 1024
     }
 }
+
+/** Relay pull ceiling is 2 MiB; no stash HTTP body may be buffered past it. */
+const val STASH_MAX_RESPONSE_BYTES: Long = 2L * 1024 * 1024
 
 private fun canonicalIdentity(value: String): String? =
     value.takeIf { it.isNotEmpty() && it == value.trim() && it.none { ch -> ch.isISOControl() } }

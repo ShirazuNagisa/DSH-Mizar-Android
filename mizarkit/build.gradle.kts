@@ -15,6 +15,7 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     api(libs.kotlinx.coroutines.core)
     api(libs.okhttp)
+    implementation(libs.bouncycastle.provider)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
