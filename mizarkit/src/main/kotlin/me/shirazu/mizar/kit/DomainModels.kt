@@ -160,6 +160,9 @@ data class SessionRow(
 
     /** A forked conversation: it has a parent, but it is the operator's own work. */
     val isFork: Boolean get() = parentSessionId != null && !isSubagent
+
+    /** A row inferred from an offline stash, not returned in a host session list. */
+    val isStashOnly: Boolean get() = origin == "stash"
 }
 
 /** `session.stats`. */

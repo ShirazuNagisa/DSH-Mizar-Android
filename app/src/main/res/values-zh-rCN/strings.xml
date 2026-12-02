@@ -96,6 +96,11 @@
     <string name="live_turn_stop">停止</string>
     <string name="browse_offline">浏览本地历史</string>
     <string name="offline_banner">离线模式 · 仅显示本地缓存</string>
+    <string name="cache_rebuild_offline">电脑没有确认会话列表，因此没有删除任何缓存。</string>
+    <string name="cache_rebuild_running">正在重建会话缓存 · %1$d / %2$d</string>
+    <string name="cache_rebuild_failed">在 %1$s 处停止。已完成的会话已保留，这个会话仍保留上一次的缓存。</string>
+    <string name="cache_rebuild_done">会话缓存已重建 · 共 %1$d 个会话</string>
+    <string name="cache_rebuild_retry">重试</string>
     <string name="subagents">子代理</string>
     <string name="subagents_hint">当前会话委派出去的工作。这里只列出来，不进入对话。</string>
     <string name="subagents_empty">还没有子代理</string>

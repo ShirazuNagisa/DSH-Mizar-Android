@@ -48,6 +48,7 @@ import android.content.Intent
 import android.provider.Settings
 import me.shirazu.dshmizar.AccountMode
 import me.shirazu.dshmizar.AppViewModel
+import me.shirazu.dshmizar.CacheRebuildUiState
 import me.shirazu.dshmizar.PairingStage
 import me.shirazu.dshmizar.Phase
 import me.shirazu.dshmizar.R
@@ -133,6 +134,11 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
             ) {
                 ReconnectingBanner(state.disconnectReason)
             }
+            CacheRebuildBanner(
+                rebuild = state.cacheRebuild,
+                onRetry = { model.clearSessionDataAndReload() },
+                onDismiss = model::dismissCacheRebuild,
+            )
             Box(Modifier.weight(1f)) {
                 when (stage) {
                     me.shirazu.dshmizar.domain.RootFlow.Stage.LAUNCHING -> Centered {
@@ -356,6 +362,61 @@ private fun OfflineBanner(onRetry: () -> Unit) {
             modifier = Modifier.weight(1f),
         )
         TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+    }
+}
+
+@Composable
+private fun CacheRebuildBanner(
+    rebuild: CacheRebuildUiState,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (!rebuild.running && rebuild.error == null && !rebuild.completed) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        val line = when {
+            rebuild.running -> stringResource(
+                R.string.cache_rebuild_running,
+                rebuild.done,
+                rebuild.total,
+            )
+            rebuild.error != null -> {
+                val failed = rebuild.failedSessionId
+                if (failed == null) rebuild.error else stringResource(
+                    R.string.cache_rebuild_failed,
+                    failed,
+                )
+            }
+            else -> stringResource(R.string.cache_rebuild_done, rebuild.done)
+        }
+        Text(
+            text = line,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (rebuild.running && rebuild.total > 0) {
+            Spacer(Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { rebuild.done.toFloat() / rebuild.total },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        if (!rebuild.running) {
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+                if (rebuild.error != null) {
+                    TextButton(onClick = onRetry) {
+                        Text(stringResource(R.string.cache_rebuild_retry))
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.dismiss))
+                }
+            }
+        }
     }
 }
 

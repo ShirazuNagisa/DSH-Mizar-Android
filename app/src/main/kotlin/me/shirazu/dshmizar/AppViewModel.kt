@@ -52,6 +52,8 @@ import me.shirazu.dshmizar.domain.LinkOwnership
 import me.shirazu.dshmizar.domain.LiveTurnCoordinator
 import me.shirazu.dshmizar.domain.FlowStateStore
 import me.shirazu.dshmizar.domain.SettingsCoordinator
+import me.shirazu.dshmizar.domain.StashCoordinator
+import me.shirazu.dshmizar.domain.StashDeferredReason
 import me.shirazu.dshmizar.domain.SocketActivityLink
 import me.shirazu.dshmizar.domain.SocketSettingsLink
 import me.shirazu.dshmizar.domain.PreferencesCoordinator
@@ -145,6 +147,11 @@ import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionRow
 import me.shirazu.mizar.kit.SessionStatsFrame
 import me.shirazu.mizar.kit.SessionStatsResult
+import me.shirazu.mizar.kit.OkHttpStashTransport
+import me.shirazu.mizar.kit.StashCache
+import me.shirazu.mizar.kit.StashCacheState
+import me.shirazu.mizar.kit.StashConversationProjection
+import me.shirazu.mizar.kit.StashFileStore
 import me.shirazu.mizar.kit.ServerFrame
 import me.shirazu.mizar.kit.WorkspaceGroup
 import me.shirazu.mizar.kit.WorkspaceListResult
@@ -251,6 +258,17 @@ data class FilePreviewUiState(
 
 /** A registration whose code has been asked for and not yet typed. */
 data class PendingRegistration(val username: String, val email: String, val password: String)
+
+/** Progress and recoverable failure for a host-confirmed cache rebuild. */
+data class CacheRebuildUiState(
+    val running: Boolean = false,
+    val total: Int = 0,
+    val done: Int = 0,
+    val currentSessionId: String? = null,
+    val failedSessionId: String? = null,
+    val error: String? = null,
+    val completed: Boolean = false,
+)
 
 /** Everything the UI draws. */
 data class UiState(
@@ -361,6 +379,8 @@ data class UiState(
     val account: AccountUiState = AccountUiState(),
     val balance: BalanceUiState = BalanceUiState(),
     val filePreview: FilePreviewUiState = FilePreviewUiState(),
+    /** A per-session replacement of the local session cache, when the operator asks. */
+    val cacheRebuild: CacheRebuildUiState = CacheRebuildUiState(),
     /**
      * The open session's running turn, reduced from the host's state channel.
      *
@@ -413,6 +433,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val activity = ActivityStore(application)
     private val indexStore: SessionIndexStore = FileSessionIndexStore(application)
     private val conversationCache = ConversationCache(application)
+    private val stashFileStore = StashFileStore(File(application.filesDir, "MizarStash"))
+    private val stash = StashCoordinator(
+        store = stashFileStore,
+        sessionHeaders = { host ->
+            AccountIdentity.headers(
+                installId = accounts.installId,
+                token = _state.value.account.session?.token,
+                relayBaseUrl = host.baseUrl,
+                accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
+            )
+        },
+        note = ::note,
+        transport = OkHttpStashTransport(),
+    )
     private val accounts: AccountStoring = EncryptedAccountStore(application)
     private val accountClient = AccountClient(
         baseUrl = BuildConfig.ACCOUNT_BASE_URL,
@@ -424,6 +458,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** What the domain coordinators read and write app state through. */
     private val store = FlowStateStore(_state)
+
+    /** Host rows before stash-only inferred rows are merged into the sidebar. */
+    private var hostSessionRows: List<SessionRow> = emptyList()
+    /** The host whose disk-backed rows are currently allowed on screen. */
+    private var hostCacheScope: String? = null
 
     /** The settings switches; see [PreferencesCoordinator]. */
     private val preferences = PreferencesCoordinator(store, activity)
@@ -1046,8 +1085,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         ownership.current?.disconnect()
         ownership.release()
 
+        if (hostCacheScope != host.hostId) {
+            hostCacheScope = host.hostId
+            hostSessionRows = emptyList()
+            _state.update {
+                it.copy(
+                    sessions = emptyList(),
+                    titles = emptyMap(),
+                    workspacePaths = emptySet(),
+                    workspaces = emptyList(),
+                    groups = emptyList(),
+                    selectedSessionId = null,
+                    conversation = emptyList(),
+                    turns = emptyList(),
+                    stats = null,
+                )
+            }
+        }
         // The stored list first: a phone with no network still shows what it knows.
         index.restore(host.hostId)
+        hostSessionRows = _state.value.sessions
+        runCatching { stash.restore(host) }.getOrNull()?.let { state ->
+            publishStashState(host.hostId, state)
+        }
+        // Cold launch asks the relay beside the socket. The per-host throttle
+        // makes reconnect and foreground triggers cheap without delaying a
+        // different computer that has letters waiting.
+        viewModelScope.launch { pullStash(host) }
 
         // The route that just answered goes first; the other stays behind it.
         val endpoints = when (preferred) {
@@ -1083,6 +1147,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 publishLinkFailure()
             }
         }
+    }
+
+    private suspend fun pullStash(host: PairedHost) {
+        val known = hostSessionRows.mapTo(HashSet()) { it.sessionId }
+        val result = stash.pull(host, known) ?: return
+        when (result.deferred) {
+            StashDeferredReason.CREDENTIAL_UNAVAILABLE ->
+                note("stash: current pairing credential is unavailable; relay letters kept")
+
+            StashDeferredReason.CRYPTO_UNAVAILABLE ->
+                note("stash: ChaCha20-Poly1305 provider unavailable; capability was withheld")
+
+            StashDeferredReason.PERSISTENCE_FAILURE ->
+                note("stash: local commit failed; relay letters kept for retry")
+
+            StashDeferredReason.NETWORK_TEMPORARY -> Unit
+            null -> Unit
+        }
+        result.state?.let { state -> publishStashState(host.hostId, state) }
+        val selected = _state.value.selectedSessionId
+        if (selected != null && _state.value.host?.hostId == host.hostId) {
+            conversation.applyStashRestore(selected)
+        }
+    }
+
+    private fun publishStashState(hostId: String, state: StashCacheState) {
+        if (_state.value.host?.hostId != hostId) return
+        val rows = hostSessionRows.ifEmpty { _state.value.sessions }
+        val inferredTitles = StashCache.overlays(state).associate { it.sessionId to it.title }
+        _state.update {
+            it.copy(
+                sessions = StashCache.mergedSessions(rows, state),
+                titles = it.titles + inferredTitles,
+            )
+        }
+        index.regroup()
     }
 
     /**
@@ -1560,6 +1660,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             credentials.remove(hostId)
             indexStore.remove(hostId)
+            stash.remove(hostId)
             val hosts = credentials.loadAll().sortedBy { it.pairedAtMillis }
             if (wasOpen) {
                 _state.update {
@@ -1617,10 +1718,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val engine = _state.value.agentCatalog.current?.engine
         val scoped = AgentScoping.sessions(list.items, engine)
         val scopedWorkspaces = workspaces?.let { rows -> AgentScoping.workspaces(rows, engine) }
+        hostSessionRows = scoped
+        val stashState = _state.value.host
+            ?.let { host ->
+                runCatching {
+                    stash.pruneIndex(host, scoped.mapTo(HashSet()) { it.sessionId })
+                }.getOrNull()
+            }
 
         _state.update { current ->
             current.copy(
-                sessions = scoped,
+                sessions = stashState?.let { StashCache.mergedSessions(scoped, it) } ?: scoped,
                 workspaces = if (scopedWorkspaces == null) current.workspaces else scopedWorkspaces,
                 workspacePaths = if (scopedWorkspaces.isNullOrEmpty()) current.workspacePaths else scopedWorkspaces.map { it.path }.toSet(),
                 problem = null,
@@ -1753,37 +1861,195 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * all, so the guide's refresh step can say what happened instead of guessing.
      */
     fun clearSessionDataAndReload(onDone: (sessions: Int, reached: Boolean) -> Unit = { _, _ -> }) {
-        if (_state.value.refreshing) {
+        if (_state.value.refreshing || _state.value.cacheRebuild.running) {
             onDone(_state.value.sessions.size, false)
             return
         }
-        _state.update { it.copy(refreshing = true) }
+        _state.update {
+            it.copy(
+                refreshing = true,
+                cacheRebuild = CacheRebuildUiState(running = true),
+            )
+        }
         viewModelScope.launch {
             try {
-                conversationCache.clearAll()
+                val socket = ownership.current
+                val host = _state.value.host
+                if (socket == null || host == null) {
+                    _state.update {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                running = false,
+                                error = getApplication<Application>().getString(R.string.cache_rebuild_offline),
+                            ),
+                        )
+                    }
+                    onDone(_state.value.sessions.size, false)
+                    return@launch
+                }
+
+                // Confirmation precedes every destructive step. If this read
+                // fails, no old host row, transcript or stash row is touched.
+                val list = runCatching { socket.call<SessionListResult>("session.list") }.getOrElse {
+                    _state.update { current ->
+                        current.copy(
+                            cacheRebuild = current.cacheRebuild.copy(
+                                running = false,
+                                error = messageOf(it, addressOf()),
+                            ),
+                        )
+                    }
+                    onDone(_state.value.sessions.size, false)
+                    return@launch
+                }
+                val engine = _state.value.agentCatalog.current?.engine
+                val confirmed = AgentScoping.sessions(list.items, engine)
+                hostSessionRows = confirmed
+                val workspaces = runCatching {
+                    socket.call<WorkspaceListResult>("workspace.list").items
+                }.getOrNull()
+                val scopedWorkspaces = workspaces?.let { rows -> AgentScoping.workspaces(rows, engine) }
+                val stashState = runCatching {
+                    stash.pruneIndex(
+                        host,
+                        confirmed.mapTo(HashSet()) { it.sessionId },
+                    )
+                }.getOrNull()
                 _state.update {
                     it.copy(
-                        conversation = emptyList(),
-                        turns = emptyList(),
-                        stats = null,
-                        oldestSeq = null,
-                        hasMore = false,
-                        exhausted = false,
-                        newestSeq = null,
-                        liveTurn = null,
+                        sessions = stashState?.let { state ->
+                            StashCache.mergedSessions(confirmed, state)
+                        } ?: confirmed,
+                        workspaces = if (scopedWorkspaces == null) it.workspaces else scopedWorkspaces,
+                        workspacePaths = if (scopedWorkspaces.isNullOrEmpty()) {
+                            it.workspacePaths
+                        } else {
+                            scopedWorkspaces.map { row -> row.path }.toSet()
+                        },
+                        cacheRebuild = CacheRebuildUiState(
+                            running = true,
+                            total = confirmed.size,
+                        ),
                     )
                 }
-                val reached = runCatching { refreshSessionsNow() }.isSuccess
-                _state.value.selectedSessionId?.let { sessionId ->
+                index.regroup()
+                index.persist()
+
+                var done = 0
+                for (row in confirmed) {
+                    _state.update {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                running = true,
+                                currentSessionId = row.sessionId,
+                                failedSessionId = null,
+                                error = null,
+                            ),
+                        )
+                    }
+                    val page = try {
+                        socket.call<SessionMessagesResult>(
+                            "session.messages",
+                            payload(
+                                *pageAddress(row.sessionId),
+                                "maxMessages" to me.shirazu.mizar.kit.jsonInt(FULL_PAGE),
+                                "afterSeq" to kotlinx.serialization.json.JsonNull,
+                            ),
+                        )
+                    } catch (error: Throwable) {
+                        // Previous sessions were replaced one at a time. This
+                        // session keeps its old file because replace() was not
+                        // reached. Retry starts with the same confirmed host.
+                        _state.update {
+                            it.copy(
+                                cacheRebuild = it.cacheRebuild.copy(
+                                    running = false,
+                                    done = done,
+                                    failedSessionId = row.sessionId,
+                                    error = messageOf(error, addressOf()),
+                                ),
+                            )
+                        }
+                        onDone(confirmed.size, true)
+                        return@launch
+                    }
+                    conversationCache.replace(host.hostId, row.sessionId, page)
+                    runCatching {
+                        socket.call<SessionStatsResult>(
+                            "session.stats",
+                            payload("sessionId" to jsonString(row.sessionId)),
+                        )
+                    }.getOrNull()?.let { stats ->
+                        runCatching {
+                            conversationCache.recordStats(host.hostId, row.sessionId, stats)
+                        }
+                    }
+                    done += 1
+                    _state.update {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                done = done,
+                                currentSessionId = null,
+                            ),
+                        )
+                    }
+                }
+
+                // The host list is now confirmed and every listed session has
+                // a fresh file. Only now may stale host-local transcript files
+                // be removed.
+                conversationCache.retainSessions(
+                    host.hostId,
+                    confirmed.mapTo(HashSet()) { it.sessionId },
+                )
+                val selected = _state.value.selectedSessionId
+                if (selected != null && confirmed.any { it.sessionId == selected }) {
+                    conversationCache.load(host.hostId, selected)?.let { cached ->
+                        conversation.show(cached.messages, forSession = selected)
+                        cached.stats?.let { stats -> applyStats(stats.stats) }
+                    }
+                    conversation.applyStashRestore(selected)
                     reload(tail = FULL_PAGE)
-                    openLiveStream(sessionId)
+                    openLiveStream(selected)
+                }
+                _state.update {
+                    it.copy(
+                        cacheRebuild = it.cacheRebuild.copy(
+                            running = false,
+                            done = confirmed.size,
+                            currentSessionId = null,
+                            failedSessionId = null,
+                            error = null,
+                            completed = true,
+                        ),
+                    )
                 }
                 lastRefreshAt = System.currentTimeMillis()
-                onDone(_state.value.sessions.size, reached)
+                onDone(confirmed.size, true)
+            } catch (error: Throwable) {
+                _state.update {
+                    if (!it.cacheRebuild.running) {
+                        it
+                    } else {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                running = false,
+                                failedSessionId = it.cacheRebuild.currentSessionId,
+                                error = messageOf(error, addressOf()),
+                            ),
+                        )
+                    }
+                }
+                onDone(_state.value.sessions.size, true)
             } finally {
                 _state.update { it.copy(refreshing = false) }
             }
         }
+    }
+
+    fun dismissCacheRebuild() {
+        if (_state.value.cacheRebuild.running) return
+        _state.update { it.copy(cacheRebuild = CacheRebuildUiState()) }
     }
 
     /**
@@ -2326,6 +2592,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         cached.stats?.let { stats -> applyStats(stats.stats) }
                     }
                 }
+                conversation.applyStashRestore(sessionId)
             }
             reload()
             refreshInteractions()
@@ -2399,6 +2666,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         applyStats = { frame -> settings.applyStats(frame) },
         recordPage = { hostId, sessionId, page -> conversationCache.record(hostId, sessionId, page) },
         recordStats = { hostId, sessionId, stats -> conversationCache.recordStats(hostId, sessionId, stats) },
+        stashProjection = { hostId, sessionId, existingTurns ->
+            stash.state(hostId)?.let { state ->
+                StashCache.projection(state, sessionId, existingTurns)
+            }
+        },
     )
 
     /** Load the open session: latch, epoch guard and the one retry live in the domain. */
@@ -2989,6 +3261,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (foreground) {
             val host = _state.value.host
+            if (host != null) viewModelScope.launch { pullStash(host) }
             val socket = ownership.current
             val welcome = _state.value.welcome
             if (host != null && socket != null && welcome != null) maybeSwitchToLan(host, socket, welcome)

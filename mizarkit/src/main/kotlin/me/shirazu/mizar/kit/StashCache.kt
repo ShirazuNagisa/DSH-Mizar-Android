@@ -103,6 +103,12 @@ data class StashIngestBatch(
     val now: Long = System.currentTimeMillis(),
 )
 
+/** A non-persistent view of stash over a conversation the host or cache owns. */
+data class StashConversationProjection(
+    val page: SessionMessagesResult,
+    val processByTurn: Map<Int, List<ConversationItem>>,
+)
+
 object StashCache {
     const val TITLE_CHARACTER_LIMIT: Int = 80
     private const val MAX_REPLAYS = 2_000
@@ -229,6 +235,7 @@ object StashCache {
                     blank = false,
                     agentAvailable = true,
                     cwd = null,
+                    origin = "stash",
                 )
             }
         return (hostRows + inferred).sortedByDescending { it.updatedAt }
@@ -300,6 +307,18 @@ object StashCache {
             }.asSequence()
         }
         .toList()
+
+    fun projection(
+        state: StashCacheState,
+        sessionId: String,
+        existingTurns: Set<Int>,
+        now: Long = System.currentTimeMillis(),
+    ): StashConversationProjection = StashConversationProjection(
+        page = restoredPage(state, sessionId, existingTurns, now),
+        processByTurn = existingTurns.associateWith { turn ->
+            processItems(state, sessionId, setOf(turn), now)
+        },
+    )
 
     /** A stable title from the answer's first non-empty line. */
     fun titleFrom(body: String): String {
@@ -392,14 +411,31 @@ object StashCache {
  * state. Callers may ACK only after [ingest] returns. If the process dies after
  * that ACK and before [acknowledge], repeating the ACK is harmless.
  */
-class StashFileStore(private val directory: File) {
+interface StashPersistence {
+    suspend fun load(hostId: String, credentialEpoch: String): StashCacheState
+    suspend fun ingest(hostId: String, credentialEpoch: String, batch: StashIngestBatch): StashCacheState
+    suspend fun pruneIndex(
+        hostId: String,
+        credentialEpoch: String,
+        knownHostSessionIds: Set<String>,
+    ): StashCacheState
+    suspend fun pendingAckIds(hostId: String, credentialEpoch: String): List<String>
+    suspend fun acknowledge(
+        hostId: String,
+        credentialEpoch: String,
+        bundleIds: Collection<String>,
+    ): StashCacheState
+    suspend fun remove(hostId: String)
+}
+
+class StashFileStore(private val directory: File) : StashPersistence {
     private val mutex = Mutex()
 
-    suspend fun load(hostId: String, credentialEpoch: String): StashCacheState = mutex.withLock {
+    override suspend fun load(hostId: String, credentialEpoch: String): StashCacheState = mutex.withLock {
         read(hostId, credentialEpoch)
     }
 
-    suspend fun ingest(
+    override suspend fun ingest(
         hostId: String,
         credentialEpoch: String,
         batch: StashIngestBatch,
@@ -414,7 +450,7 @@ class StashFileStore(private val directory: File) {
         next
     }
 
-    suspend fun pruneIndex(
+    override suspend fun pruneIndex(
         hostId: String,
         credentialEpoch: String,
         knownHostSessionIds: Set<String>,
@@ -425,11 +461,11 @@ class StashFileStore(private val directory: File) {
         next
     }
 
-    suspend fun pendingAckIds(hostId: String, credentialEpoch: String): List<String> = mutex.withLock {
+    override suspend fun pendingAckIds(hostId: String, credentialEpoch: String): List<String> = mutex.withLock {
         read(hostId, credentialEpoch).pendingAcks.map { it.bundleId }
     }
 
-    suspend fun acknowledge(
+    override suspend fun acknowledge(
         hostId: String,
         credentialEpoch: String,
         bundleIds: Collection<String>,
@@ -441,7 +477,7 @@ class StashFileStore(private val directory: File) {
         next
     }
 
-    suspend fun remove(hostId: String) = withContext(Dispatchers.IO) {
+    override suspend fun remove(hostId: String) = withContext(Dispatchers.IO) {
         mutex.withLock { fileFor(hostId).delete() }
         Unit
     }
