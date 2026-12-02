@@ -3355,7 +3355,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             try {
                 val welcome = socket.connect()
-                _state.update { it.copy(localAgentActive = true) }
                 adoptConnection(
                     host,
                     MizarConnection.Endpoint.Direct(me.shirazu.dshmizar.localagent.LocalAgentHost.AUTHORITY),
@@ -3366,6 +3365,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     requireScope = false,
                 )
                 if (!ownership.owns(socket)) return@launch
+                _state.update { it.copy(localAgentActive = true) }
                 // A reconnect that was arming while the kernel booted would dial the
                 // old computer a moment from now; stop it once the local socket owns
                 // the screen.
