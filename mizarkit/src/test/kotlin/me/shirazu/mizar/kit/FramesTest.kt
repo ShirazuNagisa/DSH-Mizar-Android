@@ -119,6 +119,7 @@ class FramesTest {
         assertEquals("0.1.0", members["appVersion"].stringValue())
         assertEquals("iPhone 18 Pro", members["deviceModel"].stringValue())
         assertEquals(MIZAR_PROTOCOL_VERSION, members["protocolVersion"].intValue())
+        assertEquals(listOf("stash.v1"), members["capabilities"].arrayValue()?.map { it.stringValue() })
     }
 
     @Test
@@ -127,6 +128,7 @@ class FramesTest {
         assertNull(members["appVersion"])
         assertNull(members["deviceModel"])
         assertNull(members["id"])
+        assertEquals(listOf("stash.v1"), members["capabilities"].arrayValue()?.map { it.stringValue() })
     }
 
     @Test
