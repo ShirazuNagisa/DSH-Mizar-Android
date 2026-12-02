@@ -360,6 +360,17 @@
     <string name="redeem_close">关闭</string>
     <string name="redeem_stacks">兑换码是累加的，连着兑两个会叠加。</string>
     <string name="file_preview_pdf_pages">显示第 1–%1$d 页，共 %2$d 页。</string>
+    <string name="file_preview_pdf_page">第 %1$d 页</string>
+    <string name="file_preview_pdf_page_failed">第 %1$d 页渲染失败。</string>
+    <string name="file_preview_pdf_failed">无法打开这个 PDF。</string>
+    <string name="file_preview_docx_failed">无法在应用内读取这个 DOCX 文件。</string>
+    <string name="file_preview_image_failed">无法解码这张图片。</string>
+    <string name="file_preview_share">分享</string>
+    <string name="file_preview_close">关闭预览</string>
+    <string name="file_preview_retry">重试</string>
+    <string name="file_preview_too_large">文件超过应用内有界预览上限。</string>
+    <string name="file_preview_cache_failed">无法准备预览副本。</string>
+    <string name="file_preview_share_failed">无法创建分享副本，或没有应用可以接收。</string>
     <string name="file_preview_loading">读取中…</string>
     <string name="file_preview_failed">读不到这个文件。</string>
     <string name="file_preview_unsupported">这种文件手机预览不了（%1$s），文件在电脑上。</string>
