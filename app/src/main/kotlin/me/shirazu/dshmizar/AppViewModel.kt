@@ -26,7 +26,6 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import me.shirazu.dshmizar.domain.ActivityCoordinator
@@ -3356,6 +3355,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             try {
                 val welcome = socket.connect()
+                _state.update { it.copy(localAgentActive = true) }
                 adoptConnection(
                     host,
                     MizarConnection.Endpoint.Direct(me.shirazu.dshmizar.localagent.LocalAgentHost.AUTHORITY),
@@ -3370,7 +3370,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // old computer a moment from now; stop it once the local socket owns
                 // the screen.
                 reconnect.cancel()
-                _state.update { it.copy(localAgentActive = true) }
                 refreshInteractionsNow()
                 note("local agent connected")
             } catch (error: Throwable) {
@@ -3379,6 +3378,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         phase = Phase.FAILED,
+                        localAgentActive = false,
+                        pending = null,
                         problem = messageOf(
                             error,
                             me.shirazu.dshmizar.localagent.LocalAgentHost.AUTHORITY,
@@ -3424,7 +3425,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Forget what the on-device kernel stored, then report the new size. */
     fun clearLocalAgentData(onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            if (_state.value.localAgentActive) closeLocalAgentConnection()
+            val wasActive = _state.value.localAgentActive
+            val remoteHost = _state.value.hosts
+                .lastOrNull { it.deviceToken != me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN }
+            if (wasActive) closeLocalAgentConnection()
             val status = runCatching {
                 withContext(Dispatchers.IO) {
                     localAgent.clearData()
@@ -3432,6 +3436,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.getOrNull()
             _state.update { it.copy(localAgentStatus = status) }
+            if (wasActive) {
+                _state.update {
+                    it.copy(
+                        selectedSessionId = null,
+                        sessions = emptyList(),
+                        groups = emptyList(),
+                        conversation = emptyList(),
+                        turns = emptyList(),
+                        stats = null,
+                        phase = if (remoteHost == null) Phase.UNPAIRED else Phase.CONNECTING,
+                    )
+                }
+                if (remoteHost != null) connect(remoteHost)
+            }
             withContext(Dispatchers.Main) { onDone() }
         }
     }
