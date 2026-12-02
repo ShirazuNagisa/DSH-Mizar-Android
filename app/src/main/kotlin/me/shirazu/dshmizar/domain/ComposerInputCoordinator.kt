@@ -2,6 +2,7 @@ package me.shirazu.dshmizar.domain
 
 import me.shirazu.dshmizar.ComposerEdit
 import me.shirazu.dshmizar.ComposerInputUiState
+import me.shirazu.dshmizar.ComposerDictationPhase
 import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.ComposerPendingPrompt
 import me.shirazu.dshmizar.ComposerScope
@@ -201,6 +202,14 @@ internal class ComposerInputCoordinator(
     }
 
     fun dismissNotice() = notice(null, null)
+
+    fun showNotice(value: ComposerNotice) {
+        store.update { it.copy(composer = it.composer.copy(notice = value)) }
+    }
+
+    fun setDictationPhase(phase: ComposerDictationPhase) {
+        store.update { it.copy(composer = it.composer.copy(dictationPhase = phase)) }
+    }
 
     private fun hold(scope: ComposerScope, text: String) {
         val trimmed = text.trim()

@@ -1,5 +1,8 @@
 package me.shirazu.dshmizar.ui.conversation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,9 +70,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.shirazu.dshmizar.AppViewModel
+import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.stageAttachment
@@ -134,6 +139,13 @@ fun SessionScreen(
         if (uri != null) scope.launch {
             val staged = stageAttachment(context, uri, image = false) ?: return@launch
             model.addAttachment(staged.file, staged.name, staged.kind, staged.mediaType)
+        }
+    }
+    val dictationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            model.showComposerNotice(ComposerNotice.DICTATION_NEEDS_PERMISSION)
         }
     }
     val snackbar = remember { SnackbarHostState() }
@@ -573,6 +585,24 @@ fun SessionScreen(
                     onPendingReturn = { model.returnPendingComposer() },
                     onPendingDelete = { model.deletePendingComposer() },
                     onDismissNotice = { model.dismissComposerNotice() },
+                    onDictationStart = {
+                        when {
+                            !model.composerDictationSupported() ->
+                                model.showComposerNotice(ComposerNotice.DICTATION_UNAVAILABLE)
+
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) != PackageManager.PERMISSION_GRANTED -> {
+                                model.showComposerNotice(ComposerNotice.DICTATION_NEEDS_PERMISSION)
+                                dictationPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+
+                            else -> model.beginComposerDictation()
+                        }
+                    },
+                    onDictationEnd = { model.endComposerDictation() },
+                    dictationSupported = Build.VERSION.SDK_INT >= 31,
                     // Compacting is a session command, not a paid feature; a running
                     // turn is the only thing that makes it meaningless.
                     onCompactContext = { model.compactSession() },
