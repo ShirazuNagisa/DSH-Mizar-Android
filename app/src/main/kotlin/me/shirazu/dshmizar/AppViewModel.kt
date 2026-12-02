@@ -549,12 +549,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val stash = StashCoordinator(
         store = stashFileStore,
         sessionHeaders = { host ->
-            AccountIdentity.headers(
-                installId = accounts.installId,
-                token = _state.value.account.session?.token,
-                relayBaseUrl = host.baseUrl,
-                accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
-            )
+            if (_state.value.serverSelection.isSelfHosted) {
+                emptyMap()
+            } else {
+                val accountId = _state.value.account.session?.profile?.id
+                val currentScope = _state.value.serverSelection.scope(accountId)
+                if (accountId == null || host.serverScope != currentScope) {
+                    emptyMap()
+                } else {
+                    AccountIdentity.headers(
+                        installId = accounts.installId,
+                        token = _state.value.account.session?.token,
+                        relayBaseUrl = host.baseUrl,
+                        accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
+                    )
+                }
+            }
         },
         note = ::note,
         transport = OkHttpStashTransport(),
@@ -679,7 +689,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 loadAccount()
             }
-            val hosts = loadScopedHosts()
+            val hosts = loadScopedHosts(migrateLegacy = true)
             val host = hosts.lastOrNull()
             // The account is a hard gate, so a signed-out phone does not dial: the
             // session list is kept on screen for after sign-in, and the gate owns the
@@ -707,16 +717,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * Every stored host is scoped to exactly one server and account. Legacy
      * unscoped pairings are adopted only when their relay origin proves the scope.
      */
-    private suspend fun loadScopedHosts(): List<PairedHost> {
+    private suspend fun loadScopedHosts(migrateLegacy: Boolean = false): List<PairedHost> {
         val selection = _state.value.serverSelection
         val accountId = _state.value.account.session?.profile?.id
-        val scope = selection.scope(accountId)
         val migrated = mutableListOf<PairedHost>()
         for (host in credentials.loadAll()) {
             val assigned = if (host.serverScope != null) {
                 host
             } else {
-                if (!selection.isSelfHosted && accountId == null) {
+                if (!migrateLegacy || (!selection.isSelfHosted && accountId == null)) {
                     migrated += host
                     continue
                 }
@@ -729,9 +738,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             migrated += assigned
         }
-        return migrated
-            .filter { it.serverScope == scope }
-            .sortedBy { it.pairedAtMillis }
+        return ServerScope.currentHosts(migrated, selection, accountId)
     }
 
     // ── account ──────────────────────────────────────────────────────────────
@@ -3803,11 +3810,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * server/host/device triple. A notification naming an old or foreign pairing
      * cannot move the current screen to another computer.
      */
-    fun openPushSession(identity: PushPairIdentity, sessionId: String?) {
+    fun openPushSession(
+        identity: PushPairIdentity,
+        sessionId: String?,
+        onAccepted: suspend () -> Boolean = { true },
+    ) {
         reconnect.cancel()
         viewModelScope.launch {
-            val host = credentials.loadAll().singleOrNull { it.pushIdentity() == identity } ?: return@launch
-            val alreadyLive = _state.value.host?.hostId == identity.hostId &&
+            val host = loadScopedHosts().singleOrNull { it.pushIdentity() == identity } ?: return@launch
+            if (!onAccepted()) return@launch
+            val alreadyLive = _state.value.host?.storageKey == host.storageKey &&
                 ownership.current != null &&
                 _state.value.welcome?.deviceId == identity.deviceId
             if (!alreadyLive) {
@@ -3829,7 +3841,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 connect(host)
             }
             val welcome = _state.value.welcome
-            if (_state.value.host?.hostId != identity.hostId || welcome?.deviceId != identity.deviceId) {
+            if (_state.value.host?.storageKey != host.storageKey || welcome?.deviceId != identity.deviceId) {
                 return@launch
             }
             if (sessionId != null) selectSession(sessionId)

@@ -265,6 +265,14 @@ fun PairedHost.pushIdentity(): PushPairIdentity =
     )
 
 private fun PairedHost.serverIdentity(): String {
+    val endpointIdentity = endpointIdentity()
+    return serverScope
+        ?.takeIf { it.isNotBlank() }
+        ?.let { "$it@$endpointIdentity" }
+        ?: endpointIdentity
+}
+
+private fun PairedHost.endpointIdentity(): String {
     val relayOrigin = baseUrl?.let(RelayTier::canonicalOrigin)
     if (relayOrigin != null) return "relay:$relayOrigin"
 

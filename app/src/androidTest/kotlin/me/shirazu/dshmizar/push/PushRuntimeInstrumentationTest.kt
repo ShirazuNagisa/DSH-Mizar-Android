@@ -19,6 +19,8 @@ import me.shirazu.mizar.kit.PairedHost
 import me.shirazu.mizar.kit.PendingApproval
 import me.shirazu.mizar.kit.PendingInteractions
 import me.shirazu.mizar.kit.ServerFrame
+import me.shirazu.mizar.kit.ServerMode
+import me.shirazu.mizar.kit.ServerSelection
 import me.shirazu.mizar.kit.account.InMemoryAccountStore
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -54,6 +56,7 @@ class PushRuntimeInstrumentationTest {
         authority = "push-test.local:19390",
         deviceId = "push-test-device",
         deviceToken = "test-only-pairing-token",
+        serverScope = "selfhost:https://push-test.local:19390",
     )
     private val identity = pairing.pushIdentity()
     private val now = 1_800_000_000_000L
@@ -187,6 +190,7 @@ class PushRuntimeInstrumentationTest {
                     override suspend fun close() = Unit
                 }
             },
+            selection = { selfHostedSelection },
         )
 
         assertEquals(PushApprovalResult.NotPending, executor.execute(approvalTarget()))
@@ -217,6 +221,12 @@ class PushRuntimeInstrumentationTest {
         credentials = InMemoryCredentialStore(listOf(pairing)),
         stateStore = state,
         now = { now },
+        selection = { selfHostedSelection },
+    )
+
+    private val selfHostedSelection = ServerSelection(
+        mode = ServerMode.SELF_HOSTED,
+        origin = "https://push-test.local:19390",
     )
 
     private fun approvalTarget() = PushApprovalTarget(

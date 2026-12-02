@@ -32,8 +32,8 @@ import me.shirazu.dshmizar.push.PushNotificationExtras
 import me.shirazu.dshmizar.push.PushPairIdentity
 import me.shirazu.dshmizar.push.pushIdentity
 import me.shirazu.dshmizar.push.pushStateStore
-import me.shirazu.dshmizar.store.EncryptedCredentialStore
 import me.shirazu.dshmizar.store.FileSessionIndexStore
+import me.shirazu.dshmizar.store.ScopedPairings
 import me.shirazu.dshmizar.ui.MizarTheme
 import me.shirazu.dshmizar.ui.RootScreen
 import me.shirazu.mizar.kit.ApprovalOutcome
@@ -144,6 +144,21 @@ class MainActivity : ComponentActivity() {
 
     private fun readPushIntent(intent: Intent) {
         val target = intent.pushNavigationTarget() ?: return
+        lifecycleScope.launch {
+            val current = withContext(Dispatchers.IO) {
+                ScopedPairings.load(applicationContext).any { host ->
+                    host.pushIdentity() == target.identity
+                }
+            }
+            if (!current) {
+                Toast.makeText(this@MainActivity, R.string.push_approval_unavailable, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            continuePushIntent(intent, target)
+        }
+    }
+
+    private fun continuePushIntent(intent: Intent, target: PushNavigationTarget) {
         val outcome = intent.getStringExtra(PushNotificationExtras.APPROVAL_OUTCOME)
             ?.let { wire -> ApprovalOutcome.entries.firstOrNull { it.wire == wire } }
         val requestId = target.requestId
@@ -184,8 +199,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openNamespacedPush(target: PushNavigationTarget) {
-        if (!pushState.claimNavigation(target.identity, target.eventId)) return
-        model.openPushSession(target.identity, target.sessionId)
+        model.openPushSession(
+            identity = target.identity,
+            sessionId = target.sessionId,
+            onAccepted = {
+                pushState.claimNavigation(target.identity, target.eventId)
+            },
+        )
     }
 
     private fun executePushApproval(target: PushApprovalTarget) {
@@ -222,20 +242,20 @@ class MainActivity : ComponentActivity() {
      */
     private fun openLegacySession(sessionId: String) {
         lifecycleScope.launch {
-            val credentials = EncryptedCredentialStore(applicationContext)
             val indexStore = FileSessionIndexStore(applicationContext)
-            val hosts = credentials.loadAll()
+            val hosts = withContext(Dispatchers.IO) { ScopedPairings.load(applicationContext) }
             if (hosts.isEmpty()) return@launch
 
             val live = model.state.value
             val liveCandidate = live.host?.takeIf { host ->
+                hosts.any { it.storageKey == host.storageKey } &&
                 live.sessions.any { it.sessionId == sessionId }
             }
             val candidates = buildList {
                 if (liveCandidate != null) add(liveCandidate)
                 for (host in hosts) {
-                    if (host.hostId in map { it.hostId }) continue
-                    val index = indexStore.load(host.hostId) ?: continue
+                    if (host.storageKey in map { it.storageKey }) continue
+                    val index = indexStore.load(host.storageKey) ?: continue
                     if (index.sessions.any { it.sessionId == sessionId }) add(host)
                 }
             }

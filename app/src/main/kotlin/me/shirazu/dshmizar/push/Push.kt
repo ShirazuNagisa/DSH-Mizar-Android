@@ -198,14 +198,15 @@ class MizarMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (!message.data.containsKey("schema")) {
-            // Old Android registrations keep receiving notification+data. The
-            // existing renderer and preference rules remain the compatibility path.
-            AndroidPushRouter(this).receiveLegacy(message)
-            return
-        }
         runBlocking(Dispatchers.IO) {
-            AndroidPushRouter(this@MizarMessagingService).receive(message.data)
+            val router = AndroidPushRouter(this@MizarMessagingService)
+            if (!message.data.containsKey("schema")) {
+                // Old Android registrations keep receiving notification+data. The
+                // current server/account scope gate is applied before it is posted.
+                router.receiveLegacy(message)
+            } else {
+                router.receive(message.data)
+            }
         }
     }
 }

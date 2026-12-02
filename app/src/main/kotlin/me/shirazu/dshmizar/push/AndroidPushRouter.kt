@@ -3,8 +3,13 @@ package me.shirazu.dshmizar.push
 import android.content.Context
 import com.google.firebase.messaging.RemoteMessage
 import me.shirazu.dshmizar.store.ActivityStore
+import me.shirazu.dshmizar.store.EncryptedAccountStore
 import me.shirazu.dshmizar.store.EncryptedCredentialStore
+import me.shirazu.dshmizar.store.FileSessionIndexStore
 import me.shirazu.mizar.kit.CredentialStore
+import me.shirazu.mizar.kit.ServerScope
+import me.shirazu.mizar.kit.ServerSelection
+import me.shirazu.mizar.kit.account.AccountStoring
 
 /**
  * Receives one push event without opening a host socket.
@@ -17,6 +22,8 @@ class AndroidPushRouter(
     private val context: Context,
     private val credentials: CredentialStore = EncryptedCredentialStore(context),
     private val stateStore: PushStateStore = pushStateStore(context),
+    private val accounts: AccountStoring = EncryptedAccountStore(context),
+    private val selection: () -> ServerSelection = { ActivityStore(context).serverSelection() },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun receive(data: Map<String, String>): PushRoutingResult {
@@ -24,9 +31,14 @@ class AndroidPushRouter(
             AndroidPushDecode.Ignored -> return PushRoutingResult.Ignored
             is AndroidPushDecode.Decoded -> {
                 val event = decoded.event
+                val currentHosts = ServerScope.currentHosts(
+                    hosts = credentials.loadAll(),
+                    selection = selection(),
+                    accountId = accounts.load()?.profile?.id,
+                )
                 val identity = when (
                     val pairing = PushPairingResolver.resolve(
-                        hosts = credentials.loadAll(),
+                        hosts = currentHosts,
                         hostId = event.hostId,
                         deviceId = event.deviceId,
                     )
@@ -64,7 +76,7 @@ class AndroidPushRouter(
         }
     }
 
-    fun receiveLegacy(message: RemoteMessage): Boolean {
+    suspend fun receiveLegacy(message: RemoteMessage): Boolean {
         // A payload with a schema belongs to the v1 decoder. Silently ignoring a
         // future schema is safer than treating a status projection as a human alert.
         if (message.data.containsKey("schema")) return false
@@ -72,6 +84,21 @@ class AndroidPushRouter(
         val title = message.notification?.title ?: message.data["kind"] ?: "DSH-Mizar"
         val body = message.notification?.body ?: ""
         val sessionId = message.data["sessionId"]?.takeIf { it.isNotEmpty() }
+        val currentHosts = ServerScope.currentHosts(
+            hosts = credentials.loadAll(),
+            selection = selection(),
+            accountId = accounts.load()?.profile?.id,
+        )
+        if (currentHosts.isEmpty()) return false
+        if (sessionId != null) {
+            val indexStore = FileSessionIndexStore(context)
+            val matchingHosts = currentHosts.count { host ->
+                indexStore.load(host.storageKey)
+                    ?.sessions
+                    ?.any { it.sessionId == sessionId } == true
+            }
+            if (matchingHosts != 1 && !(matchingHosts == 0 && currentHosts.size == 1)) return false
+        }
         val store = ActivityStore(context)
         when (message.data["kind"]) {
             "approval" -> if (!store.notifyApprovals()) return false

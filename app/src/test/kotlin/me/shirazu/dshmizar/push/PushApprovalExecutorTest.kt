@@ -13,6 +13,8 @@ import me.shirazu.mizar.kit.PendingInteractions
 import me.shirazu.mizar.kit.QuestionAnswer
 import me.shirazu.mizar.kit.ServerFrame
 import me.shirazu.mizar.kit.account.InMemoryAccountStore
+import me.shirazu.mizar.kit.account.AccountSession
+import me.shirazu.mizar.kit.account.AccountUser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -31,6 +33,11 @@ class PushApprovalExecutorTest {
         authority = "desk.local:19390",
         deviceId = "device-1",
         deviceToken = "pair-token",
+        serverScope = "official:user-1",
+    )
+    private val account = AccountSession(
+        token = "mza_00000000000000000000",
+        profile = AccountUser(id = "user-1", username = "owner"),
     )
     private val identity = pairing.pushIdentity()
     private val pending = PendingInteractions(
@@ -94,6 +101,42 @@ class PushApprovalExecutorTest {
         assertTrue("an answer the host refused can be retried", state.claimAction(identity, "event-1"))
     }
 
+    @Test
+    fun `a pairing from the previous account is not used for a short-lived approval`() = runBlocking {
+        var connected = false
+        val executor = PushApprovalExecutor(
+            credentials = InMemoryCredentialStore(
+                listOf(pairing.copy(serverScope = "official:user-2")),
+            ),
+            accounts = InMemoryAccountStore(account),
+            stateStore = stateStore(),
+            connector = object : PushApprovalConnector {
+                override suspend fun connect(
+                    host: PairedHost,
+                    endpoint: MizarConnection.Endpoint,
+                    headers: Map<String, String>,
+                ): PushApprovalConnection {
+                    connected = true
+                    error("the stale account scope must not connect")
+                }
+            },
+        )
+
+        assertEquals(PushApprovalResult.PairingMissing, executor.execute(target()))
+        assertTrue("the stale pairing must not open a socket", !connected)
+    }
+
+    @Test
+    fun `an unscoped legacy pairing needs foreground migration first`() = runBlocking {
+        val executor = executor(
+            state = stateStore(),
+            connector = connector(FakeLink(pendingResult = { pending })),
+            pairing = pairing.copy(serverScope = null),
+        )
+
+        assertEquals(PushApprovalResult.PairingMissing, executor.execute(target()))
+    }
+
     private fun target() = PushApprovalTarget(
         identity = identity,
         eventId = "event-1",
@@ -105,9 +148,10 @@ class PushApprovalExecutorTest {
     private fun executor(
         state: PushStateStore,
         connector: PushApprovalConnector,
+        pairing: PairedHost = this.pairing,
     ) = PushApprovalExecutor(
         credentials = InMemoryCredentialStore(listOf(pairing)),
-        accounts = InMemoryAccountStore(),
+        accounts = InMemoryAccountStore(account),
         stateStore = state,
         connector = connector,
     )

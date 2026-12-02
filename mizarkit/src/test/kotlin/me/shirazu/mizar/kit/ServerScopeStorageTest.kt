@@ -54,5 +54,57 @@ class ServerScopeStorageTest {
                 null,
             ),
         )
+        assertEquals(
+            null,
+            ServerScope.inferLegacy(
+                legacy.copy(authority = "desk.local:19390", baseUrl = null),
+                official,
+                "user-1",
+            ),
+        )
+    }
+
+    @Test
+    fun `current hosts require an exact canonical server and account scope`() {
+        val legacy = host("", "legacy").copy(serverScope = null)
+        val first = host("official:user-1", "first")
+        val second = host("official:user-2", "second")
+        val oldSelfHost = host("selfhost:https://old.example", "old-self")
+
+        assertEquals(
+            listOf(first.storageKey),
+            ServerScope.currentHosts(
+                hosts = listOf(legacy, first, second, oldSelfHost),
+                selection = ServerSelection.official,
+                accountId = "user-1",
+            ).map { it.storageKey },
+        )
+        assertEquals(
+            listOf(second.storageKey),
+            ServerScope.currentHosts(
+                hosts = listOf(first, second),
+                selection = ServerSelection.official,
+                accountId = "user-2",
+            ).map { it.storageKey },
+        )
+        assertEquals(
+            emptyList<String>(),
+            ServerScope.currentHosts(
+                hosts = listOf(legacy, first, second),
+                selection = ServerSelection.official,
+                accountId = null,
+            ),
+        )
+        assertEquals(
+            emptyList<String>(),
+            ServerScope.currentHosts(
+                hosts = listOf(first, oldSelfHost),
+                selection = ServerSelection(
+                    mode = ServerMode.SELF_HOSTED,
+                    origin = "https://relay.example",
+                ),
+                accountId = "user-1",
+            ),
+        )
     }
 }

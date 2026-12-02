@@ -7,6 +7,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.shirazu.dshmizar.domain.InteractionsLink
 import me.shirazu.dshmizar.domain.SocketInteractionsLink
+import me.shirazu.dshmizar.store.ActivityStore
 import me.shirazu.dshmizar.store.EncryptedAccountStore
 import me.shirazu.dshmizar.store.EncryptedCredentialStore
 import me.shirazu.mizar.kit.AcceptanceResult
@@ -16,6 +17,8 @@ import me.shirazu.mizar.kit.MizarConnection
 import me.shirazu.mizar.kit.PairedHost
 import me.shirazu.mizar.kit.PendingInteractions
 import me.shirazu.mizar.kit.ServerFrame
+import me.shirazu.mizar.kit.ServerScope
+import me.shirazu.mizar.kit.ServerSelection
 import me.shirazu.mizar.kit.account.AccountIdentity
 import me.shirazu.mizar.kit.account.AccountStoring
 
@@ -60,23 +63,34 @@ class PushApprovalExecutor internal constructor(
     private val accounts: AccountStoring,
     private val stateStore: PushStateStore,
     private val connector: PushApprovalConnector = MizarPushApprovalConnector(),
+    private val selection: () -> ServerSelection = { ServerSelection.official },
 ) {
     constructor(context: Context) : this(
         credentials = EncryptedCredentialStore(context),
         accounts = EncryptedAccountStore(context),
         stateStore = pushStateStore(context),
+        selection = { ActivityStore(context).serverSelection() },
     )
 
     suspend fun execute(target: PushApprovalTarget): PushApprovalResult {
-        val host = credentials.loadAll().singleOrNull { pairing ->
+        val currentSelection = selection()
+        val account = accounts.load()
+        val host = ServerScope.currentHosts(
+            hosts = credentials.loadAll(),
+            selection = currentSelection,
+            accountId = account?.profile?.id,
+        ).singleOrNull { pairing ->
             pairing.pushIdentity() == target.identity
         } ?: return PushApprovalResult.PairingMissing
-        val account = accounts.load()
-        val headers = AccountIdentity.headers(
-            installId = accounts.installId,
-            token = account?.token,
-            relayBaseUrl = host.baseUrl,
-        )
+        val headers = if (currentSelection.isSelfHosted) {
+            emptyMap()
+        } else {
+            AccountIdentity.headers(
+                installId = accounts.installId,
+                token = account?.token,
+                relayBaseUrl = host.baseUrl,
+            )
+        }
 
         var lastFailure: Throwable? = null
         return try {

@@ -98,6 +98,23 @@ class AndroidPushEnvelopeTest {
         assertTrue(resolved.identity.key.contains(resolved.identity.server))
     }
 
+    @Test
+    fun `the same relay endpoint has a different push identity per persisted server scope`() {
+        val first = me.shirazu.mizar.kit.PairedHost(
+            hostId = "host-1",
+            hostName = "Desk",
+            baseUrl = "https://relay.example/r/room",
+            deviceId = "device-1",
+            deviceToken = "first",
+            serverScope = "official:user-1",
+        )
+        val second = first.copy(deviceToken = "second", serverScope = "official:user-2")
+
+        assertTrue(first.pushIdentity().key != second.pushIdentity().key)
+        assertTrue(first.pushIdentity().server.startsWith("official:user-1@"))
+        assertTrue(second.pushIdentity().server.startsWith("official:user-2@"))
+    }
+
     private fun activityData(
         state: String = "active",
         revision: String = "1",

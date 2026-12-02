@@ -7,6 +7,26 @@ object ServerScope {
     fun storageKey(host: PairedHost): String =
         host.serverScope?.takeIf { it.isNotBlank() }?.let { "$it|${host.hostId}" } ?: host.hostId
 
+    /**
+     * Pairings that may be used by the current server and account.
+     *
+     * Unscoped records are intentionally excluded. They can be persisted into a
+     * scope only by the app's foreground migration path, after the stored selection
+     * and account session have been loaded. A cold-start notification or approval
+     * action must never guess which account an old unscoped pairing belonged to.
+     */
+    fun currentHosts(
+        hosts: List<PairedHost>,
+        selection: ServerSelection,
+        accountId: String?,
+    ): List<PairedHost> {
+        if (!selection.isSelfHosted && accountId.isNullOrBlank()) return emptyList()
+        val currentScope = selection.scope(accountId)
+        return hosts
+            .filter { it.serverScope == currentScope }
+            .sortedBy { it.pairedAtMillis }
+    }
+
     /** Scope inferred for a pairing written before server scoping existed. */
     fun inferLegacy(
         host: PairedHost,
@@ -16,8 +36,10 @@ object ServerScope {
         val relayOrigin = host.baseUrl?.let(::origin)
         return when {
             selection.isSelfHosted -> selection.normalizedOrigin?.takeIf { relayOrigin == it }?.let(selection::scope)
-            relayOrigin == null || RelayTier.isPublicRelay(relayOrigin) -> selection.scope(accountId)
-            else -> "selfhost:$relayOrigin"
+            !accountId.isNullOrBlank() &&
+                relayOrigin != null &&
+                RelayTier.isPublicRelay(relayOrigin) -> selection.scope(accountId)
+            else -> null
         }
     }
 

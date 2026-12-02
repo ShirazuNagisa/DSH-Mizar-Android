@@ -107,6 +107,24 @@ class StashCoordinatorTest {
         assertEquals(emptyList<String>(), store.pendingAckIds(host().hostId, store.epoch))
     }
 
+    @Test
+    fun `the same host id loads separate stash state for each server scope`() = runTest {
+        val store = ScopeRecordingPersistence()
+        val coordinator = StashCoordinator(
+            store = store,
+            sessionHeaders = { emptyMap() },
+            note = {},
+            transport = RecordingTransport(ByteArray(0)),
+        )
+        val first = host().copy(serverScope = "official:user-1")
+        val second = host().copy(serverScope = "official:user-2")
+
+        coordinator.restore(first)
+        coordinator.restore(second)
+
+        assertEquals(listOf(first.storageKey, second.storageKey), store.loadedKeys)
+    }
+
     private fun host() = PairedHost(
         hostId = "host-1",
         hostName = "Host",
@@ -227,5 +245,36 @@ class StashCoordinatorTest {
         override suspend fun remove(hostId: String) {
             state = StashCacheState(hostId = hostId, credentialEpoch = epoch)
         }
+    }
+
+    private class ScopeRecordingPersistence : StashPersistence {
+        val loadedKeys = mutableListOf<String>()
+
+        override suspend fun load(hostId: String, credentialEpoch: String): StashCacheState {
+            loadedKeys += hostId
+            return StashCacheState(hostId = hostId, credentialEpoch = credentialEpoch)
+        }
+
+        override suspend fun ingest(
+            hostId: String,
+            credentialEpoch: String,
+            batch: StashIngestBatch,
+        ) = StashCacheState(hostId = hostId, credentialEpoch = credentialEpoch)
+
+        override suspend fun pruneIndex(
+            hostId: String,
+            credentialEpoch: String,
+            knownHostSessionIds: Set<String>,
+        ) = StashCacheState(hostId = hostId, credentialEpoch = credentialEpoch)
+
+        override suspend fun pendingAckIds(hostId: String, credentialEpoch: String) = emptyList<String>()
+
+        override suspend fun acknowledge(
+            hostId: String,
+            credentialEpoch: String,
+            bundleIds: Collection<String>,
+        ) = StashCacheState(hostId = hostId, credentialEpoch = credentialEpoch)
+
+        override suspend fun remove(hostId: String) = Unit
     }
 }
