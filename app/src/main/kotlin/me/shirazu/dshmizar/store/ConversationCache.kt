@@ -97,6 +97,20 @@ class ConversationCache internal constructor(
         File(directory, safe(hostId)).deleteRecursively()
     }
 
+    /** Move a verified legacy host namespace without copying or dropping records. */
+    suspend fun moveHost(from: String, to: String) = withContext(Dispatchers.IO) {
+        if (from == to) return@withContext
+        val source = File(directory, safe(from))
+        if (!source.exists()) return@withContext
+        val target = File(directory, safe(to))
+        target.deleteRecursively()
+        target.parentFile?.mkdirs()
+        if (!source.renameTo(target)) {
+            source.copyRecursively(target, overwrite = true)
+            source.deleteRecursively()
+        }
+    }
+
     /** Delete only files for sessions the confirmed host list no longer contains. */
     suspend fun retainSessions(hostId: String, sessionIds: Set<String>) = withContext(Dispatchers.IO) {
         val hostDirectory = File(directory, safe(hostId))

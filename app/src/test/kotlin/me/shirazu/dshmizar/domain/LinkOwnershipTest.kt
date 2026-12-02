@@ -93,6 +93,19 @@ class LinkOwnershipTest {
     }
 
     @Test
+    fun `scope invalidation advances the epoch before teardown`() {
+        val ownership = LinkOwnership()
+        val only = socket()
+        val epoch = ownership.adopt(only)
+
+        val invalidated = ownership.invalidate()
+
+        assertEquals(epoch + 1, invalidated)
+        assertFalse(ownership.isCurrent(epoch))
+        assertSame(only, ownership.current)
+    }
+
+    @Test
     fun `a failure keeps the endpoint it came from`() {
         val ownership = LinkOwnership()
         val cause = IllegalStateException("no route answered")

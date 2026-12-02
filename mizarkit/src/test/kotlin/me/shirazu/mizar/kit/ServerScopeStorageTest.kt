@@ -38,20 +38,18 @@ class ServerScopeStorageTest {
         )
 
         assertEquals(
-            "official:user-1",
+            null,
             ServerScope.inferLegacy(
                 legacy.copy(baseUrl = "${RelayTier.FREE_BASE_URL}/r/ROOM/"),
                 official,
-                "user-1",
             ),
         )
-        assertEquals("selfhost:https://relay.example", ServerScope.inferLegacy(legacy, selfHosted, null))
+        assertEquals("selfhost:https://relay.example", ServerScope.inferLegacy(legacy, selfHosted))
         assertEquals(
             null,
             ServerScope.inferLegacy(
                 legacy.copy(baseUrl = "https://other.example/r/room/"),
                 selfHosted,
-                null,
             ),
         )
         assertEquals(
@@ -59,7 +57,6 @@ class ServerScopeStorageTest {
             ServerScope.inferLegacy(
                 legacy.copy(authority = "desk.local:19390", baseUrl = null),
                 official,
-                "user-1",
             ),
         )
     }
@@ -106,5 +103,22 @@ class ServerScopeStorageTest {
                 accountId = "user-1",
             ),
         )
+    }
+
+    @Test
+    fun `an account desktop binding keeps its storage key while host and device become canonical`() {
+        val pending = host("official:user-1", "token").copy(
+            hostId = "",
+            deviceId = "",
+            pairingId = "pairing-1",
+            accountDesktopId = "account-desktop-1",
+        )
+        val bound = pending.copy(hostId = "protocol-host-1", deviceId = "phone-device-1")
+
+        assertEquals("official:user-1|pairing-1", pending.storageKey)
+        assertEquals(pending.storageKey, bound.storageKey)
+        assertEquals("account-desktop-1", bound.accountDesktopId)
+        assertEquals("protocol-host-1", bound.hostId)
+        assertEquals("phone-device-1", bound.deviceId)
     }
 }

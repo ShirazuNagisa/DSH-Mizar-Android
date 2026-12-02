@@ -25,6 +25,15 @@ data class PairedHost(
     val deviceToken: String,
     val pairedAtMillis: Long = System.currentTimeMillis(),
     /**
+     * Stable local identity assigned before an account-created host is bound.
+     *
+     * Records written before this field existed fall back to [hostId], preserving
+     * their existing cache/index/activity namespace.
+     */
+    val pairingId: String? = null,
+    /** The account directory row that created this pairing, when there is one. */
+    val accountDesktopId: String? = null,
+    /**
      * The server/account namespace this pairing belongs to.
      *
      * Absent only on records written before server selection existed. The app

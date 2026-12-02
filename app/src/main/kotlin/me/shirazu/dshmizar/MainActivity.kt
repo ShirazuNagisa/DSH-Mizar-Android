@@ -79,6 +79,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             model.start()
             readIntent(intent)
+        } else {
+            awaitingPushApproval = savedInstanceState.restorePushApproval()
         }
 
         setContent {
@@ -97,6 +99,20 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         readIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        awaitingPushApproval?.let { target ->
+            outState.putBoolean(STATE_AWAITING_PUSH_APPROVAL, true)
+            outState.putString(STATE_PUSH_SERVER, target.identity.server)
+            outState.putString(STATE_PUSH_HOST, target.identity.hostId)
+            outState.putString(STATE_PUSH_DEVICE, target.identity.deviceId)
+            outState.putString(STATE_PUSH_EVENT, target.eventId)
+            outState.putString(STATE_PUSH_SESSION, target.sessionId)
+            outState.putString(STATE_PUSH_REQUEST, target.requestId)
+            outState.putString(STATE_PUSH_OUTCOME, target.outcome.wire)
+        }
+        super.onSaveInstanceState(outState)
     }
 
     /** Foreground, so the host stops notifying this device about what it is looking at. */
@@ -325,5 +341,35 @@ class MainActivity : ComponentActivity() {
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
         if (!granted) requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun Bundle.restorePushApproval(): PushApprovalTarget? {
+        if (!getBoolean(STATE_AWAITING_PUSH_APPROVAL, false)) return null
+        val server = getString(STATE_PUSH_SERVER)?.takeIf(String::isNotBlank) ?: return null
+        val hostId = getString(STATE_PUSH_HOST)?.takeIf(String::isNotBlank) ?: return null
+        val deviceId = getString(STATE_PUSH_DEVICE)?.takeIf(String::isNotBlank) ?: return null
+        val eventId = getString(STATE_PUSH_EVENT)?.takeIf(String::isNotBlank) ?: return null
+        val requestId = getString(STATE_PUSH_REQUEST)?.takeIf(String::isNotBlank) ?: return null
+        val outcome = getString(STATE_PUSH_OUTCOME)?.let { wire ->
+            ApprovalOutcome.entries.firstOrNull { it.wire == wire }
+        } ?: return null
+        return PushApprovalTarget(
+            identity = PushPairIdentity(server, hostId, deviceId),
+            eventId = eventId,
+            sessionId = getString(STATE_PUSH_SESSION)?.takeIf(String::isNotBlank),
+            requestId = requestId,
+            outcome = outcome,
+        )
+    }
+
+    private companion object {
+        const val STATE_AWAITING_PUSH_APPROVAL = "push.approval.awaiting"
+        const val STATE_PUSH_SERVER = "push.approval.server"
+        const val STATE_PUSH_HOST = "push.approval.host"
+        const val STATE_PUSH_DEVICE = "push.approval.device"
+        const val STATE_PUSH_EVENT = "push.approval.event"
+        const val STATE_PUSH_SESSION = "push.approval.session"
+        const val STATE_PUSH_REQUEST = "push.approval.request"
+        const val STATE_PUSH_OUTCOME = "push.approval.outcome"
     }
 }

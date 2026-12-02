@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.shirazu.dshmizar.AccountMode
 import me.shirazu.dshmizar.AccountPhase
 import me.shirazu.dshmizar.PendingRegistration
@@ -490,8 +491,10 @@ internal class AccountCoordinator(
                     ),
                 )
             }
-            runCatching { api.logout(session.token) }
             onIdentityChanged()
+            withTimeoutOrNull(3_000L) {
+                runCatching { api.logout(session.token) }
+            }
         }
     }
 

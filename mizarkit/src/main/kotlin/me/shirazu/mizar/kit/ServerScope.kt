@@ -4,8 +4,10 @@ import java.net.URI
 
 /** Keeps stored credentials and host-local caches inside their relay/account scope. */
 object ServerScope {
-    fun storageKey(host: PairedHost): String =
-        host.serverScope?.takeIf { it.isNotBlank() }?.let { "$it|${host.hostId}" } ?: host.hostId
+    fun storageKey(host: PairedHost): String {
+        val localId = host.pairingId?.takeIf { it.isNotBlank() } ?: host.hostId
+        return host.serverScope?.takeIf { it.isNotBlank() }?.let { "$it|$localId" } ?: localId
+    }
 
     /**
      * Pairings that may be used by the current server and account.
@@ -31,16 +33,12 @@ object ServerScope {
     fun inferLegacy(
         host: PairedHost,
         selection: ServerSelection,
-        accountId: String?,
     ): String? {
         val relayOrigin = host.baseUrl?.let(::origin)
-        return when {
-            selection.isSelfHosted -> selection.normalizedOrigin?.takeIf { relayOrigin == it }?.let(selection::scope)
-            !accountId.isNullOrBlank() &&
-                relayOrigin != null &&
-                RelayTier.isPublicRelay(relayOrigin) -> selection.scope(accountId)
-            else -> null
-        }
+        if (!selection.isSelfHosted) return null
+        return selection.normalizedOrigin
+            ?.takeIf { relayOrigin == it }
+            ?.let(selection::scope)
     }
 
     fun origin(value: String): String? {

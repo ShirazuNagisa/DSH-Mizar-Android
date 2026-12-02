@@ -482,6 +482,22 @@ class StashFileStore(private val directory: File) : StashPersistence {
         Unit
     }
 
+    /** Move a verified legacy host namespace before its first scoped stash read. */
+    suspend fun move(hostId: String, storageKey: String) = withContext(Dispatchers.IO) {
+        if (hostId == storageKey) return@withContext
+        mutex.withLock {
+            directory.mkdirs()
+            val source = fileFor(hostId)
+            if (!source.isFile) return@withLock
+            val moved = runCatching {
+                WIRE_JSON.decodeFromString(StashCacheState.serializer(), source.readText())
+                    .copy(hostId = storageKey)
+            }.getOrNull() ?: return@withLock
+            write(moved)
+            source.delete()
+        }
+    }
+
     private suspend fun read(hostId: String, credentialEpoch: String): StashCacheState = withContext(Dispatchers.IO) {
         val file = fileFor(hostId)
         if (!file.isFile) return@withContext StashCacheState(hostId = hostId, credentialEpoch = credentialEpoch)

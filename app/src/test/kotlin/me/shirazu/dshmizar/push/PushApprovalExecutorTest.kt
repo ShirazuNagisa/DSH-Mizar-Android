@@ -137,6 +137,29 @@ class PushApprovalExecutorTest {
         assertEquals(PushApprovalResult.PairingMissing, executor.execute(target()))
     }
 
+    @Test
+    fun `an account switch after pending verification cannot claim or answer`() = runBlocking {
+        val credentials = InMemoryCredentialStore(listOf(pairing))
+        val accounts = InMemoryAccountStore(account)
+        val state = stateStore()
+        val executor = PushApprovalExecutor(
+            credentials = credentials,
+            accounts = accounts,
+            stateStore = state,
+            connector = connector(
+                FakeLink(
+                    pendingResult = {
+                        accounts.clear()
+                        pending
+                    },
+                ),
+            ),
+        )
+
+        assertEquals(PushApprovalResult.PairingMissing, executor.execute(target()))
+        assertTrue("no stale action claim survives", state.claimAction(identity, "event-1"))
+    }
+
     private fun target() = PushApprovalTarget(
         identity = identity,
         eventId = "event-1",

@@ -244,9 +244,8 @@ class AccountCoordinatorTest {
 
         f.coordinator.logout()
 
-        // Order is the point: a network call first would leave the token on the
-        // phone when the service is unreachable, which is the case that matters.
-        assertEquals(listOf("clear", "logout", "identity"), f.events)
+        // The app must drop its old ownership before any best-effort service call.
+        assertEquals(listOf("clear", "identity", "logout"), f.events)
         assertNull(f.account.session)
         assertNull(f.store.stored)
     }

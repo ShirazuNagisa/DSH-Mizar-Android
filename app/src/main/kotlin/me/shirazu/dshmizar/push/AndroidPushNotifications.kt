@@ -123,6 +123,19 @@ object AndroidPushNotifications {
     internal fun alertTag(identity: PushPairIdentity, eventId: String): String =
         "mizar-push-alert:${identity.key}\u0000$eventId"
 
+    /** Cancel only v1 notifications belonging to one host/device/server identity. */
+    fun cancelScope(context: Context, identity: PushPairIdentity) {
+        val prefix = "mizar-push-alert:${identity.key}\u0000"
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager?.activeNotifications
+            ?.filter { status ->
+                status.tag?.startsWith(prefix) == true ||
+                    status.tag == identity.activityTag
+            }
+            ?.forEach { status -> manager.cancel(status.tag, status.id) }
+        PushActivityNotification.cancel(context, identity)
+    }
+
     private fun approvalAction(
         context: Context,
         target: PushNavigationTarget,

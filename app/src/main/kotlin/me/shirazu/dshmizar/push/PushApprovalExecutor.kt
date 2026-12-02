@@ -91,6 +91,14 @@ class PushApprovalExecutor internal constructor(
                 relayBaseUrl = host.baseUrl,
             )
         }
+        suspend fun pairingStillCurrent(): Boolean {
+            val current = ServerScope.currentHosts(
+                hosts = credentials.loadAll(),
+                selection = selection(),
+                accountId = accounts.load()?.profile?.id,
+            ).singleOrNull { it.pushIdentity() == target.identity }
+            return current?.storageKey == host.storageKey
+        }
 
         var lastFailure: Throwable? = null
         return try {
@@ -110,11 +118,18 @@ class PushApprovalExecutor internal constructor(
                         if (!PushApprovalVerifier.contains(pending, target)) {
                             return@withTimeout PushApprovalResult.NotPending
                         }
+                        if (!pairingStillCurrent()) {
+                            return@withTimeout PushApprovalResult.PairingMissing
+                        }
                         // Claim only after the fresh pending read proves the request
                         // still exists. A network failure before this line leaves the
                         // event retryable instead of silently consuming the action.
                         if (!stateStore.claimAction(target.identity, target.eventId)) {
                             return@withTimeout PushApprovalResult.NeedsReview
+                        }
+                        if (!pairingStillCurrent()) {
+                            stateStore.releaseAction(target.identity, target.eventId)
+                            return@withTimeout PushApprovalResult.PairingMissing
                         }
                         val payload = buildJsonObject {
                             put("requestId", target.requestId)

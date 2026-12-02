@@ -52,6 +52,12 @@ class LinkOwnership {
         return epoch
     }
 
+    /** Make every in-flight dial and publication belong to the previous scope. */
+    fun invalidate(): Int {
+        epoch += 1
+        return epoch
+    }
+
     /**
      * Drop the live socket, or [candidate] if it is still the live one.
      *

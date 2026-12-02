@@ -174,6 +174,28 @@ class ActivityStore(context: Context) : Preferences, RunningBaseline, ServerSele
         }.apply()
     }
 
+    /** Move activity keys only after a legacy host's scope has been positively verified. */
+    fun moveHostKeys(from: String, to: String) {
+        if (from == to) return
+        val sourcePrefix = "$from/"
+        val targetPrefix = "$to/"
+        prefs.edit().apply {
+            for ((name, value) in prefs.all) {
+                if (!name.startsWith(sourcePrefix)) continue
+                val target = targetPrefix + name.removePrefix(sourcePrefix)
+                when (value) {
+                    is String -> putString(target, value)
+                    is Boolean -> putBoolean(target, value)
+                    is Long -> putLong(target, value)
+                    is Int -> putInt(target, value)
+                    is Float -> putFloat(target, value)
+                    is Set<*> -> putStringSet(target, value.filterIsInstance<String>().toSet())
+                }
+                remove(name)
+            }
+        }.apply()
+    }
+
     private fun key(hostId: String, suffix: String) = "$hostId/$suffix"
 
     private companion object {

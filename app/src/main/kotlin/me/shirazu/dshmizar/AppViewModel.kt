@@ -64,6 +64,7 @@ import me.shirazu.dshmizar.domain.SocketSettingsLink
 import me.shirazu.dshmizar.domain.PreferencesCoordinator
 import me.shirazu.dshmizar.domain.storedPreferences
 import me.shirazu.dshmizar.push.PushTokens
+import me.shirazu.dshmizar.push.AndroidPushNotifications
 import me.shirazu.dshmizar.push.PushPairIdentity
 import me.shirazu.dshmizar.push.pushIdentity
 import me.shirazu.dshmizar.push.ConnectionService
@@ -729,12 +730,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     migrated += host
                     continue
                 }
-                val inferred = ServerScope.inferLegacy(host, selection, accountId)
+                val inferred = ServerScope.inferLegacy(host, selection)
                 if (inferred == null) {
                     migrated += host
                     continue
                 }
-                host.copy(serverScope = inferred).also { runCatching { credentials.save(it) } }
+                val scoped = host.copy(serverScope = inferred)
+                val committed = runCatching {
+                    if (host.storageKey != scoped.storageKey) {
+                        indexStore.load(host.storageKey)?.let { index ->
+                            indexStore.save(index.copy(hostId = scoped.hostId, storageKey = scoped.storageKey))
+                        }
+                        conversationCache.moveHost(host.storageKey, scoped.storageKey)
+                        stashFileStore.move(host.storageKey, scoped.storageKey)
+                        activity.moveHostKeys(host.storageKey, scoped.storageKey)
+                    }
+                    credentials.save(scoped)
+                }.isSuccess
+                if (committed) scoped else host
             }
             migrated += assigned
         }
@@ -866,15 +879,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * remain encrypted on disk while self-hosted mode runs without them.
      */
     private suspend fun applyServerSelection(selection: ServerSelection) {
-        val previous = _state.value.serverSelection
-        reconnect.cancel()
-        if (previous.mode == ServerMode.OFFICIAL) {
-            runCatching { ownership.current?.call<AcceptanceResult>("push.unregister") }
-        }
         if (_state.value.localAgentActive) leaveLocalAgent()
-        stopWatchers()
-        ownership.current?.disconnect()
-        ownership.release()
+        invalidateConnectionScope(unregisterPush = true, cancelVisibleScope = true)
         liveTurn.hide()
         announcements.clear()
         surveys.close()
@@ -927,9 +933,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(selfHostedDesktopsLoading = true, selfHostedDesktopsError = null)
         }
+        val generation = ownership.currentEpoch
         viewModelScope.launch {
             try {
                 val desktops = SelfHostedDirectoryClient(selection).list()
+                if (ownership.currentEpoch != generation || _state.value.serverSelection != selection) {
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         selfHostedDesktops = desktops,
@@ -938,6 +948,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (error: ServerProbeError) {
+                if (ownership.currentEpoch != generation || _state.value.serverSelection != selection) {
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         selfHostedDesktopsLoading = false,
@@ -945,6 +958,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } catch (error: Throwable) {
+                if (ownership.currentEpoch != generation || _state.value.serverSelection != selection) {
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         selfHostedDesktopsLoading = false,
@@ -1041,10 +1057,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun openAccountDesktop(desktop: me.shirazu.mizar.kit.account.AccountDesktop) {
         if (isSelfHosted) return
         val session = _state.value.account.session ?: return
+        val selection = _state.value.serverSelection
         if (_state.value.account.desktopsLoading) return
         viewModelScope.launch {
+            val generation = invalidateConnectionScope(unregisterPush = true)
             _state.update {
-                it.copy(account = it.account.copy(desktopsLoading = true, desktopsError = null))
+                it.withoutHostScope().copy(
+                    phase = Phase.CONNECTING,
+                    account = it.account.copy(desktopsLoading = true, desktopsError = null),
+                )
             }
             try {
                 val connection = accountClient.connectToDesktop(
@@ -1052,35 +1073,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     deviceId = desktop.deviceId,
                     engine = activity.agentEngine(),
                 )
+                val currentSession = _state.value.account.session
+                if (ownership.currentEpoch != generation ||
+                    currentSession?.token != session.token ||
+                    currentSession?.profile?.id != session.profile.id ||
+                    _state.value.serverSelection != selection
+                ) {
+                    return@launch
+                }
                 val base = me.shirazu.mizar.kit.account.relayRoomUrl(
                     BuildConfig.ACCOUNT_BASE_URL,
                     connection.room,
                 ) ?: throw IllegalStateException("the account service named a room this build cannot dial")
-                val paired = PairedHost(
-                    hostId = desktop.deviceId,
+                val pending = PairedHost(
+                    hostId = "",
                     hostName = desktop.name.ifBlank { desktop.model.ifBlank { desktop.deviceId } },
                     authority = null,
                     baseUrl = base.trimEnd('/'),
-                    deviceId = desktop.deviceId,
+                    deviceId = "",
                     deviceToken = connection.token,
+                    pairingId = UUID.randomUUID().toString(),
+                    accountDesktopId = desktop.deviceId,
                     serverScope = _state.value.serverSelection.scope(session.profile.id),
                 )
-                runCatching { credentials.save(paired) }
-                val hosts = loadScopedHosts()
-                clearAttachments()
                 _state.update {
-                    it.withoutHostScope().copy(
-                        hosts = hosts,
-                        host = paired,
+                    it.copy(
+                        host = pending,
                         account = it.account.copy(desktopsLoading = false, screenOpen = false),
                         phase = Phase.CONNECTING,
                     )
                 }
-                reconnect.cancel()
-                connect(paired)
+                connect(pending)
             } catch (error: Throwable) {
+                val currentSession = _state.value.account.session
+                if (ownership.currentEpoch != generation ||
+                    currentSession?.token != session.token ||
+                    currentSession?.profile?.id != session.profile.id ||
+                    _state.value.serverSelection != selection
+                ) {
+                    return@launch
+                }
                 _state.update {
                     it.copy(
+                        phase = Phase.UNPAIRED,
                         account = it.account.copy(
                             desktopsLoading = false,
                             desktopsError = messageOf(error, desktop.name),
@@ -1093,7 +1128,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Remove another signed-in device; the current one leaves through logout. */
     fun removeAccountDevice(deviceId: String) {
-        if (!isSelfHosted) account.removeDevice(deviceId)
+        if (isSelfHosted) return
+        if (_state.value.host?.accountDesktopId == deviceId) {
+            invalidateConnectionScope(unregisterPush = true)
+            liveTurn.hide()
+            announcements.clear()
+            clearAttachments()
+            _state.update {
+                it.withoutHostScope().copy(phase = Phase.UNPAIRED)
+            }
+        }
+        account.removeDevice(deviceId)
     }
 
     /**
@@ -1103,22 +1148,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun onAccountDeviceRemoved(deviceId: String) {
         viewModelScope.launch {
             val current = _state.value.host
-            val open = current?.hostId == deviceId
+            val open = current?.accountDesktopId == deviceId
             if (open) {
-                reconnect.cancel()
-                runCatching { ownership.current?.call<AcceptanceResult>("push.unregister") }
-                stopWatchers()
-                ownership.current?.disconnect()
-                ownership.release()
+                invalidateConnectionScope(unregisterPush = true)
                 liveTurn.hide()
             }
             val matches = credentials.loadAll().filter {
-                it.hostId == deviceId &&
+                it.accountDesktopId == deviceId &&
                     it.serverScope == _state.value.serverSelection.scope(_state.value.account.profile?.id)
             }
             for (host in matches) {
+                AndroidPushNotifications.cancelScope(getApplication(), host.pushIdentity())
                 credentials.remove(host.storageKey)
                 indexStore.remove(host.storageKey)
+                stash.remove(host.storageKey)
+                conversationCache.removeHost(host.storageKey)
+                hostTools.forgetHost(host.storageKey)
             }
             val hosts = loadScopedHosts()
             _state.update { current ->
@@ -1616,9 +1661,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 announcements.clear()
                 surveys.close()
                 clearAttachments()
-                stopWatchers()
-                ownership.current?.disconnect()
-                ownership.release()
+                invalidateConnectionScope(unregisterPush = true, cancelVisibleScope = true)
+                _state.update { it.withoutHostScope().copy(phase = Phase.CONNECTING) }
                 val hosts = loadScopedHosts()
                 val current = _state.value.host?.takeIf { host ->
                     hosts.any { it.storageKey == host.storageKey }
@@ -1643,10 +1687,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             if (_state.value.localAgentActive) leaveLocalAgent()
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
-            hostTools.onDisconnected()
+            invalidateConnectionScope(unregisterPush = true, cancelVisibleScope = true)
             liveTurn.hide()
             announcements.clear()
             clearAttachments()
@@ -1697,8 +1738,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
+        val accountId = _state.value.account.session?.profile?.id
+        val generation = invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            _state.update { it.copy(phase = Phase.CONNECTING, problem = null, pairingStage = PairingStage.PAIRING) }
+            _state.update {
+                it.withoutHostScope().copy(
+                    phase = Phase.CONNECTING,
+                    problem = null,
+                    pairingStage = PairingStage.PAIRING,
+                )
+            }
             // Relay attempts carry the install's identity: pairing is the first
             // request a fresh install makes, and the one the relay meters. A
             // direct attempt gets none of this -- see PairingClient.
@@ -1725,10 +1774,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     authority = target.authority,
                     baseUrl = target.baseUrl,
                 )
-                val accountId = _state.value.account.session?.profile?.id
-                val paired = outcome.host.copy(serverScope = selection.scope(accountId))
+                if (ownership.currentEpoch != generation ||
+                    _state.value.serverSelection != selection ||
+                    _state.value.account.session?.profile?.id != accountId
+                ) {
+                    return@launch
+                }
+                val paired = outcome.host.copy(
+                    serverScope = selection.scope(accountId),
+                    pairingId = UUID.randomUUID().toString(),
+                )
                 note("paired over ${outcome.route.label}")
                 credentials.save(paired)
+                if (ownership.currentEpoch != generation ||
+                    _state.value.serverSelection != selection ||
+                    _state.value.account.session?.profile?.id != accountId
+                ) {
+                    return@launch
+                }
                 val hosts = loadScopedHosts()
                 clearAttachments()
                 _state.update {
@@ -1747,6 +1810,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // One line per route: "pairing failed" and "the relay refused the
                 // code" are the same screen and different problems.
                 if (error is PairingFailure) error.lines().forEach { note("pair route $it") }
+                if (ownership.currentEpoch != generation ||
+                    _state.value.serverSelection != selection ||
+                    _state.value.account.session?.profile?.id != accountId
+                ) {
+                    return@launch
+                }
                 val cause = (error as? PairingFailure)?.finalError ?: error
                 _state.update {
                     it.copy(
@@ -1774,6 +1843,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
+    /**
+     * Invalidate every old dial and publication before closing its owner.
+     *
+     * Account/server/host transitions must not wait for a relay call. When requested,
+     * `push.unregister` gets a short best-effort window on the detached socket and the
+     * socket is closed in `finally` either way.
+     */
+    private fun invalidateConnectionScope(
+        unregisterPush: Boolean,
+        cancelReconnect: Boolean = true,
+        cancelVisibleScope: Boolean = false,
+    ): Int {
+        if (cancelReconnect) reconnect.cancel()
+        if (unregisterPush) {
+            val identities = if (cancelVisibleScope) {
+                _state.value.hosts + listOfNotNull(_state.value.host)
+            } else {
+                listOfNotNull(_state.value.host)
+            }
+            identities
+                .distinctBy { it.storageKey }
+                .forEach { host ->
+                    AndroidPushNotifications.cancelScope(getApplication(), host.pushIdentity())
+                }
+        }
+        val previous = ownership.current
+        val generation = ownership.invalidate()
+        stopWatchers()
+        ownership.release(previous)
+        hostTools.onDisconnected()
+        if (previous != null) {
+            if (unregisterPush) {
+                viewModelScope.launch {
+                    try {
+                        withTimeoutOrNull(3_000L) {
+                            runCatching { previous.call<AcceptanceResult>("push.unregister") }
+                        }
+                    } finally {
+                        previous.disconnect()
+                    }
+                }
+            } else {
+                viewModelScope.launch { previous.disconnect() }
+            }
+        }
+        return generation
+    }
+
+    private fun hostBelongsCurrentScope(host: PairedHost): Boolean = ServerScope.currentHosts(
+        hosts = listOf(host),
+        selection = _state.value.serverSelection,
+        accountId = _state.value.account.session?.profile?.id,
+    ).size == 1
+
     private suspend fun connect(host: PairedHost, preferred: PairingRoute? = null, warm: Boolean = false) {
         // A dial is for a computer. While the phone's own kernel is the host, a
         // reconnect that was already in flight must not take the screen back to the
@@ -1785,10 +1908,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // asks this one question. The account store's own load decides; a phone whose
         // session is still being read is not "signed out", it is "not decided yet".
         if (!isSelfHosted && (!sessionDecided() || _state.value.account.session == null)) return
-        stopWatchers()
-        ownership.current?.disconnect()
-        ownership.release()
-        hostTools.onDisconnected()
+        val generation = invalidateConnectionScope(
+            unregisterPush = false,
+            cancelReconnect = false,
+        )
         if (_state.value.host?.storageKey != host.storageKey) {
             clearAttachments()
             _state.update {
@@ -1816,14 +1939,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // The stored list first: a phone with no network still shows what it knows.
         index.restore(host.storageKey)
         hostSessionRows = _state.value.sessions
-        runCatching { stash.restore(host) }.getOrNull()?.let { state ->
-            publishStashState(host.storageKey, state)
-        }
-        // Cold launch asks the relay beside the socket. The per-host throttle
-        // makes reconnect and foreground triggers cheap without delaying a
-        // different computer that has letters waiting.
-        viewModelScope.launch { pullStash(host) }
-
         // The route that just answered goes first; the other stays behind it.
         val endpoints = when (preferred) {
             is PairingRoute.Relay -> host.endpoints.sortedBy { it !is MizarConnection.Endpoint.Relay }
@@ -1835,7 +1950,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // not by who failed last. All of that lives in RouteRace.
         when (val outcome = routes.race(endpoints) { endpoint -> dial(host, endpoint) }) {
             is RouteOutcome.Won ->
-                adoptConnection(host, outcome.endpoint, outcome.value.first, outcome.value.second, warm)
+                adoptConnection(
+                    host = host,
+                    endpoint = outcome.endpoint,
+                    candidate = outcome.value.first,
+                    welcome = outcome.value.second,
+                    warm = warm,
+                    generation = generation,
+                )
 
             is RouteOutcome.Lost -> {
                 val address = host.authority ?: host.baseUrl
@@ -1954,7 +2076,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         candidate: MizarConnection,
         welcome: ServerFrame.Welcome,
         warm: Boolean,
+        generation: Int,
+        requireScope: Boolean = true,
     ) {
+        if (!ownership.isCurrent(generation) ||
+            (requireScope && (
+                !hostBelongsCurrentScope(host) ||
+                    _state.value.host?.storageKey != host.storageKey
+                ))
+        ) {
+            candidate.disconnect()
+            return
+        }
+        val boundHost = if (host.accountDesktopId != null) {
+            if (welcome.hostId.isBlank() || welcome.deviceId.isNullOrBlank()) {
+                candidate.disconnect()
+                note("account desktop refused: welcome did not identify a host and device")
+                return
+            }
+            host.copy(hostId = welcome.hostId, deviceId = welcome.deviceId)
+        } else {
+            host
+        }
+        if (requireScope && !hostBelongsCurrentScope(boundHost)) {
+            candidate.disconnect()
+            return
+        }
+        val hosts = if (requireScope) {
+            credentials.save(boundHost)
+            loadScopedHosts().filterNot { it.storageKey == boundHost.storageKey } + boundHost
+        } else {
+            _state.value.hosts
+        }
         val plan = AdoptionPlan.of(
             warm = warm,
             relayed = endpoint !is MizarConnection.Endpoint.Direct,
@@ -1963,13 +2116,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // The order is the point: the socket is live before anything reads it, the screen
         // is told before the index is read, and push is last because it is the only step
         // that waits on the account.
-        becomeLive(host, endpoint, candidate, welcome, plan)
+        if (!becomeLive(boundHost, endpoint, candidate, welcome, plan, generation, requireScope)) {
+            candidate.disconnect()
+            return
+        }
+        _state.update { it.copy(hosts = hosts.sortedBy(PairedHost::pairedAtMillis)) }
+        if (requireScope) {
+            runCatching { stash.restore(boundHost) }.getOrNull()?.let { state ->
+                publishStashState(boundHost.storageKey, state)
+            }
+            viewModelScope.launch { pullStash(boundHost) }
+        }
         // The notice says who we are talking to and how far away it is; the distance
         // arrives with the first poll, a second from now.
-        publishLinkNotice(linkConnectedText(host, _state.value.latencyMillis))
+        publishLinkNotice(linkConnectedText(boundHost, _state.value.latencyMillis))
         startWatchers(candidate)
         startStateChannel(candidate)
-        watchConnection(candidate, host)
+        watchConnection(candidate, boundHost)
         note("connected to $endpoint")
         // What this computer serves, and the usage history the home page charts. Both
         // are best effort: an older host answers NOT_IMPLEMENTED and the screens hide
@@ -2001,7 +2164,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         candidate: MizarConnection,
         welcome: ServerFrame.Welcome,
         plan: AdoptionPlan,
-    ) {
+        generation: Int,
+        requireScope: Boolean,
+    ): Boolean {
+        if (!ownership.isCurrent(generation) ||
+            (requireScope && (
+                !hostBelongsCurrentScope(host) ||
+                    _state.value.host?.storageKey != host.storageKey
+                ))
+        ) {
+            return false
+        }
         ownership.adopt(candidate)
         _state.update {
             it.copy(
@@ -2019,6 +2192,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (_state.value.localAgentActive) hostTools.onDisconnected() else hostTools.onConnected()
+        return true
     }
 
     /**
@@ -2312,10 +2486,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * one machine's conversations under another machine's name.
      */
     fun openHost(hostId: String) {
-        reconnect.cancel()
+        invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
             val host = credentials.loadAll().firstOrNull { it.storageKey == hostId } ?: return@launch
-            clearAttachments()
             _state.update {
                 it.withoutHostScope().copy(
                     host = host,
@@ -2358,11 +2531,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * that is not yet a client of anything.
      */
     fun startPairing() {
-        reconnect.cancel()
+        invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
             clearAttachments()
             hostTools.onDisconnected()
             _state.update {
@@ -2374,14 +2544,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Forget one Mac, here and at the relay. */
     fun forget(hostId: String) {
         viewModelScope.launch {
+            val target = credentials.loadAll().firstOrNull { it.storageKey == hostId }
             val wasOpen = _state.value.host?.storageKey == hostId
             if (wasOpen) {
-                reconnect.cancel()
-                runCatching { ownership.current?.call<AcceptanceResult>("push.unregister") }
-                stopWatchers()
-                ownership.current?.disconnect()
-                ownership.release()
-                hostTools.onDisconnected()
+                invalidateConnectionScope(unregisterPush = true)
+            } else if (target != null) {
+                AndroidPushNotifications.cancelScope(getApplication(), target.pushIdentity())
             }
             credentials.remove(hostId)
             indexStore.remove(hostId)
@@ -3095,10 +3263,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Run conversations on this phone instead of on a computer. */
     fun useLocalAgent() {
         if (_state.value.localAgentActive) return
-        reconnect.cancel()
+        val generation = invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            _state.update { it.copy(phase = Phase.CONNECTING, problem = null, pairingStage = null) }
+            _state.update {
+                it.withoutHostScope().copy(
+                    phase = Phase.CONNECTING,
+                    problem = null,
+                    pairingStage = null,
+                    hosts = it.hosts,
+                )
+            }
             val report = runCatching { localAgent.ensureBooted() }.getOrNull()
+            if (ownership.currentEpoch != generation) return@launch
             if (report?.ready != true) {
                 _state.update {
                     it.copy(
@@ -3119,10 +3295,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 deviceId = LOCAL_HOST_ID,
                 deviceToken = me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN,
             )
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
-            hostTools.onDisconnected()
             val socket = MizarConnection(
                 localAgent.configuration(),
                 traffic,
@@ -3136,7 +3308,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     socket,
                     welcome,
                     warm = false,
+                    generation = generation,
+                    requireScope = false,
                 )
+                if (!ownership.owns(socket)) return@launch
                 localInteractions?.cancel()
                 localInteractions = me.shirazu.dshmizar.localagent.LocalInteractions.launch(
                     viewModelScope,
@@ -3151,6 +3326,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 note("local agent connected")
             } catch (error: Throwable) {
                 socket.disconnect()
+                if (ownership.currentEpoch != generation) return@launch
                 _state.update {
                     it.copy(
                         phase = Phase.FAILED,
@@ -3171,15 +3347,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         localInteractions?.cancel()
         localInteractions = null
         localAgent.close()
-        reconnect.cancel()
         val host = _state.value.host
             ?.takeIf { it.deviceToken != me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN }
             ?: _state.value.hosts.lastOrNull()
         viewModelScope.launch {
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
-            hostTools.onDisconnected()
+            invalidateConnectionScope(unregisterPush = true)
             _state.update {
                 it.copy(
                     localAgentActive = false,
