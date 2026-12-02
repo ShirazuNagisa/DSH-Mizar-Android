@@ -6,6 +6,7 @@ import me.shirazu.dshmizar.ComposerDictationPhase
 import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.ComposerPendingPrompt
 import me.shirazu.dshmizar.ComposerScope
+import me.shirazu.dshmizar.LocalEnhancementAvailability
 import me.shirazu.dshmizar.store.ComposerDraftStore
 
 /**
@@ -209,6 +210,16 @@ internal class ComposerInputCoordinator(
 
     fun setDictationPhase(phase: ComposerDictationPhase) {
         store.update { it.copy(composer = it.composer.copy(dictationPhase = phase)) }
+    }
+
+    fun localEnhancementStatus(
+        scope: ComposerScope,
+        status: LocalEnhancementAvailability,
+    ) {
+        store.update {
+            if (it.composer.scope != scope) return@update it
+            it.copy(composer = it.composer.copy(localEnhancementAvailability = status))
+        }
     }
 
     private fun hold(scope: ComposerScope, text: String) {

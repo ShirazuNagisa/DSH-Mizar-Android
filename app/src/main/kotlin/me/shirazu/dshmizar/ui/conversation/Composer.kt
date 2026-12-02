@@ -88,6 +88,9 @@ import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.ComposerInputUiState
 import me.shirazu.dshmizar.ComposerNotice
+import me.shirazu.dshmizar.ComposerEnhancementPhase
+import me.shirazu.dshmizar.ComposerEnhancementSource
+import me.shirazu.dshmizar.LocalEnhancementAvailability
 import me.shirazu.dshmizar.domain.HostEnhancementIssue
 import me.shirazu.dshmizar.domain.HostEnhancementPhase
 import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
@@ -133,8 +136,9 @@ internal fun Composer(
     running: Boolean,
     onChooseModel: (me.shirazu.mizar.kit.ModelSelection) -> Unit,
     onCommand: (String) -> Unit,
-    onEnhancePrompt: (HostPromptEnhanceIntent) -> Unit = {},
+    onEnhancePrompt: (ComposerEnhancementSource, HostPromptEnhanceIntent) -> Unit = { _, _ -> },
     onCancelEnhancement: () -> Unit = {},
+    onDownloadLocalEnhancement: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
     onPendingSend: () -> Unit = {},
@@ -346,7 +350,9 @@ internal fun Composer(
                 onContext = { showingContext = true },
                 onCommands = { showingCommands = true },
                 onEnhancement = {
-                    if (state.hostTools.enhancement.phase == HostEnhancementPhase.RUNNING) {
+                    if (state.hostTools.enhancement.phase == HostEnhancementPhase.RUNNING ||
+                        input.enhancementPhase == ComposerEnhancementPhase.RUNNING
+                    ) {
                         showingEnhancement = false
                         onCancelEnhancement()
                     } else {
@@ -362,12 +368,14 @@ internal fun Composer(
                     onChooseModel(selection)
                 },
                 onCommand = onCommand,
-                onEnhancePrompt = { intent ->
+                onEnhancePrompt = { source, intent ->
                     showingEnhancement = false
-                    onEnhancePrompt(intent)
+                    onEnhancePrompt(source, intent)
                 },
                 enhancementEnabled = input.draft.isNotBlank(),
                 enhancementModelLabel = enhancementModelLabel,
+                localEnhancementAvailability = input.localEnhancementAvailability,
+                onDownloadLocalEnhancement = onDownloadLocalEnhancement,
                 onCompactContext = {
                     showingContext = false
                     onCompactContext()
@@ -454,9 +462,11 @@ private fun ComposerBarRow(
     onDismissEnhancement: () -> Unit,
     onChooseModel: (me.shirazu.mizar.kit.ModelSelection) -> Unit,
     onCommand: (String) -> Unit,
-    onEnhancePrompt: (HostPromptEnhanceIntent) -> Unit,
+    onEnhancePrompt: (ComposerEnhancementSource, HostPromptEnhanceIntent) -> Unit,
     enhancementEnabled: Boolean,
     enhancementModelLabel: String?,
+    localEnhancementAvailability: LocalEnhancementAvailability,
+    onDownloadLocalEnhancement: () -> Unit,
     onCompactContext: () -> Unit = {},
     compactContextEnabled: Boolean = false,
     modifier: Modifier = Modifier,
@@ -485,25 +495,32 @@ private fun ComposerBarRow(
                 )
             }
         }
-        if (state.hostTools.connected && !state.hostTools.enhancement.unsupported) {
+        if (
+            localEnhancementAvailability != LocalEnhancementAvailability.UNAVAILABLE ||
+            (state.hostTools.connected && !state.hostTools.enhancement.unsupported)
+        ) {
             Box {
                 HostEnhancementButton(
                     open = showingEnhancement,
-                    running = state.hostTools.enhancement.phase == HostEnhancementPhase.RUNNING,
+                    running = state.hostTools.enhancement.phase == HostEnhancementPhase.RUNNING ||
+                        state.composer.enhancementPhase == ComposerEnhancementPhase.RUNNING,
                     enabled = enhancementEnabled,
                     onClick = onEnhancement,
                 )
                 AnchoredPopover(
                     expanded = showingEnhancement,
                     onDismiss = onDismissEnhancement,
-                    title = stringResource(R.string.host_rewrite),
+                    title = stringResource(R.string.composer_enhancement),
                     width = PopoverSize.COMPACT_WIDTH,
                     maxHeight = PopoverSize.COMPACT_HEIGHT,
                 ) {
-                    HostEnhancementContent(
-                        state = state.hostTools.enhancement,
+                    ComposerEnhancementContent(
+                        localAvailability = localEnhancementAvailability,
+                        hostState = state.hostTools.enhancement,
+                        hostConnected = state.hostTools.connected,
                         modelLabel = enhancementModelLabel,
                         onChoose = onEnhancePrompt,
+                        onDownloadLocal = onDownloadLocalEnhancement,
                     )
                 }
             }

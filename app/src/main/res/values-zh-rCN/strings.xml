@@ -150,6 +150,14 @@
     <string name="composer_dictation_failed">听写已停止，草稿保持不变。</string>
     <string name="composer_enhancement_unavailable">端侧改写不可用。若电脑已连接，可选择电脑模型改写。</string>
     <string name="composer_enhancement_failed_kept">改写失败，草稿保持不变。</string>
+    <string name="composer_enhancement">改进提示词</string>
+    <string name="composer_enhancement_on_device">本机</string>
+    <string name="composer_enhancement_computer">电脑</string>
+    <string name="composer_enhancement_checking">正在检查端侧模型…</string>
+    <string name="composer_enhancement_download">下载端侧模型</string>
+    <string name="composer_enhancement_download_note">由你决定何时下载。</string>
+    <string name="composer_enhancement_downloading">正在下载端侧模型…</string>
+    <string name="composer_enhancement_on_device_unavailable">当前设备上的 Gemini Nano 不可用。</string>
     <string name="send">发送</string>
     <string name="stop">停止</string>
     <string name="model">模型</string>
