@@ -2,8 +2,11 @@ package me.shirazu.dshmizar.ui.conversation
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -44,12 +49,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import me.shirazu.dshmizar.DocxBlock
+import me.shirazu.dshmizar.DocxDocument
+import me.shirazu.dshmizar.DocxRun
 import me.shirazu.dshmizar.FilePreviewFailure
 import me.shirazu.dshmizar.FilePreviewKind
 import me.shirazu.dshmizar.FilePreviewUiState
@@ -183,12 +197,7 @@ private fun PreviewBody(
 
         preview.kind == FilePreviewKind.IMAGE -> ImagePreview(preview)
         preview.kind == FilePreviewKind.PDF -> PdfPreview(preview, onLoadPdfPage)
-        preview.kind == FilePreviewKind.DOCX -> TextPreview(
-            text = preview.docxText.orEmpty(),
-            truncated = false,
-            markdown = false,
-            byteSize = preview.byteSize,
-        )
+        preview.kind == FilePreviewKind.DOCX -> DocxDocumentPreview(preview.docxDocument)
 
         preview.kind == FilePreviewKind.MARKDOWN -> TextPreview(
             text = preview.text.orEmpty(),
@@ -208,6 +217,196 @@ private fun PreviewBody(
             title = stringResource(R.string.file_preview_unsupported, Format.bytes(preview.byteSize)),
             showProgress = false,
         )
+    }
+}
+
+@Composable
+private fun DocxDocumentPreview(document: DocxDocument?) {
+    if (document == null || document.blocks.isEmpty()) {
+        PreviewNotice(stringResource(R.string.file_preview_docx_failed), showProgress = false)
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
+    ) {
+        itemsIndexed(document.blocks, key = { index, _ -> index }) { _, block ->
+            DocxBlockPreview(block = block)
+        }
+    }
+}
+
+@Composable
+private fun DocxBlockPreview(block: DocxBlock) {
+    when (block) {
+        is DocxBlock.Heading -> {
+            val style = when (block.level) {
+                1 -> MaterialTheme.typography.headlineSmall
+                2 -> MaterialTheme.typography.titleLarge
+                3 -> MaterialTheme.typography.titleMedium
+                else -> MaterialTheme.typography.titleSmall
+            }
+            DocxRunSequence(block.runs, style)
+        }
+
+        is DocxBlock.Paragraph -> {
+            if (block.listLevel == null) {
+                DocxRunSequence(block.runs, MaterialTheme.typography.bodyMedium)
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = (block.listLevel.coerceAtMost(4) * 16).dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = "\u2022",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.width(20.dp),
+                    )
+                    DocxRunSequence(
+                        runs = block.runs,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        is DocxBlock.Table -> DocxTablePreview(block)
+    }
+}
+
+@Composable
+private fun DocxRunSequence(
+    runs: List<DocxRun>,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        docxRunGroups(runs).forEach { group ->
+            when (val first = group.firstOrNull()) {
+                is DocxRun.Text -> SelectionContainer {
+                    Text(
+                        text = annotatedDocxText(group.filterIsInstance<DocxRun.Text>()),
+                        style = style,
+                    )
+                }
+
+                is DocxRun.Image -> DocxImagePreview(first)
+                is DocxRun.UnavailableImage -> Text(
+                    text = stringResource(R.string.file_preview_docx_image_unavailable),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, Corner.sm)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+
+                null -> Unit
+            }
+        }
+    }
+}
+
+private fun docxRunGroups(runs: List<DocxRun>): List<List<DocxRun>> {
+    val groups = mutableListOf<MutableList<DocxRun>>()
+    runs.forEach { run ->
+        if (run is DocxRun.Text && groups.lastOrNull()?.firstOrNull() is DocxRun.Text) {
+            groups.last() += run
+        } else {
+            groups += mutableListOf(run)
+        }
+    }
+    return groups
+}
+
+private fun annotatedDocxText(runs: List<DocxRun.Text>): AnnotatedString = buildAnnotatedString {
+    runs.forEach { run ->
+        if (run.bold || run.italic) {
+            withStyle(
+                SpanStyle(
+                    fontWeight = if (run.bold) FontWeight.Bold else null,
+                    fontStyle = if (run.italic) FontStyle.Italic else null,
+                ),
+            ) {
+                append(run.value)
+            }
+        } else {
+            append(run.value)
+        }
+    }
+}
+
+@Composable
+private fun DocxImagePreview(image: DocxRun.Image) {
+    val bitmap by produceState<Bitmap?>(initialValue = null, image.bytes) {
+        value = withContext(Dispatchers.IO) { decodeBoundedImage(image.bytes) }
+    }
+    val decoded = bitmap
+    if (decoded == null) {
+        Text(
+            text = stringResource(R.string.file_preview_docx_image_unavailable),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, Corner.sm)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        )
+    } else {
+        SelectionContainer {
+            Image(
+                bitmap = decoded.asImageBitmap(),
+                contentDescription = image.altText ?: image.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, Corner.sm),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DocxTablePreview(table: DocxBlock.Table) {
+    val scroll = rememberScrollState()
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(scroll)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, Corner.sm)
+            .border(
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                Corner.sm,
+            ),
+    ) {
+        Column {
+            table.rows.forEach { row ->
+                Row {
+                    row.cells.forEach { cell ->
+                        Column(
+                            modifier = Modifier
+                                .width(180.dp)
+                                .heightIn(min = 48.dp)
+                                .border(
+                                    BorderStroke(
+                                        0.5.dp,
+                                        MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                )
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            cell.blocks.forEach { child -> DocxBlockPreview(child) }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -296,6 +495,28 @@ private fun decodeBoundedImage(file: java.io.File): Bitmap? {
     }
     return BitmapFactory.decodeFile(
         file.absolutePath,
+        BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        },
+    )
+}
+
+private fun decodeBoundedImage(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > 4_096 ||
+        bounds.outHeight / sample > 4_096 ||
+        (bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > 12_000_000L
+    ) {
+        sample *= 2
+    }
+    return BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
         BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888

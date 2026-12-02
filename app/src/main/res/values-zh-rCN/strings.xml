@@ -316,6 +316,7 @@
     <string name="file_preview_pdf_page_failed">第 %1$d 页渲染失败。</string>
     <string name="file_preview_pdf_failed">无法打开这个 PDF。</string>
     <string name="file_preview_docx_failed">无法在应用内读取这个 DOCX 文件。</string>
+    <string name="file_preview_docx_image_unavailable">无法安全预览这份文档中的图片。</string>
     <string name="file_preview_image_failed">无法解码这张图片。</string>
     <string name="file_preview_share">分享</string>
     <string name="file_preview_close">关闭预览</string>

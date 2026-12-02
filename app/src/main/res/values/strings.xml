@@ -330,6 +330,7 @@
     <string name="file_preview_pdf_page_failed">Page %1$d could not be rendered.</string>
     <string name="file_preview_pdf_failed">This PDF could not be opened.</string>
     <string name="file_preview_docx_failed">This DOCX file could not be read inside the app.</string>
+    <string name="file_preview_docx_image_unavailable">This document image could not be previewed safely.</string>
     <string name="file_preview_image_failed">This image could not be decoded.</string>
     <string name="file_preview_share">Share</string>
     <string name="file_preview_close">Close preview</string>
