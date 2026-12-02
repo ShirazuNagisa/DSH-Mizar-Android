@@ -147,6 +147,20 @@ fun SessionScreen(
     }
     val list = listState ?: rememberLazyListState()
     var draft by remember { mutableStateOf("") }
+    val hostSuggestion = state.hostTools.enhancement.suggestion
+    LaunchedEffect(
+        hostSuggestion?.sessionId,
+        hostSuggestion?.originalDraft,
+        hostSuggestion?.text,
+        state.selectedSessionId,
+    ) {
+        val suggestion = hostSuggestion ?: return@LaunchedEffect
+        if (suggestion.sessionId == state.selectedSessionId && draft == suggestion.originalDraft) {
+            draft = suggestion.text
+            model.onComposerDraftChanged(draft)
+        }
+        model.consumeHostPromptSuggestion()
+    }
     // Whether the field holds the keyboard, so the dock can tuck into a pill.
     var composerFocused by remember { mutableStateOf(false) }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -537,7 +551,10 @@ fun SessionScreen(
                 Composer(
                     state = state,
                     draft = draft,
-                    onDraft = { draft = it },
+                    onDraft = {
+                        draft = it
+                        model.onComposerDraftChanged(it)
+                    },
                     running = running,
                     hasAttachments = state.attachments.any { it.readyId != null },
                     // Same gate the bar used to carry: attachments are a paid feature
@@ -547,6 +564,8 @@ fun SessionScreen(
                     onPickPhoto = { photoPicker.launch("image/*") },
                     onPickFile = { filePicker.launch("*/*") },
                     onChooseModel = { selection -> model.setModel(selection) },
+                    onEnhancePrompt = { intent -> model.enhancePrompt(draft, intent) },
+                    onCancelEnhancement = { model.cancelHostPromptEnhancement() },
                     // Compacting is a session command, not a paid feature; a running
                     // turn is the only thing that makes it meaningless.
                     onCompactContext = { model.compactSession() },

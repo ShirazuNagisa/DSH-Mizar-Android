@@ -51,10 +51,13 @@ import me.shirazu.dshmizar.domain.SocketInteractionsLink
 import me.shirazu.dshmizar.domain.LinkOwnership
 import me.shirazu.dshmizar.domain.LiveTurnCoordinator
 import me.shirazu.dshmizar.domain.FlowStateStore
+import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
+import me.shirazu.dshmizar.domain.HostToolsCoordinator
 import me.shirazu.dshmizar.domain.SettingsCoordinator
 import me.shirazu.dshmizar.domain.StashCoordinator
 import me.shirazu.dshmizar.domain.StashDeferredReason
 import me.shirazu.dshmizar.domain.SocketActivityLink
+import me.shirazu.dshmizar.domain.SocketHostToolsLink
 import me.shirazu.dshmizar.domain.SocketSettingsLink
 import me.shirazu.dshmizar.domain.PreferencesCoordinator
 import me.shirazu.dshmizar.domain.storedPreferences
@@ -66,6 +69,7 @@ import me.shirazu.dshmizar.push.LiveTurn
 import me.shirazu.dshmizar.push.LiveTurnCommands
 import me.shirazu.dshmizar.push.Notifications
 import me.shirazu.dshmizar.store.ActivityStore
+import me.shirazu.dshmizar.store.FileAgentSkillStore
 import me.shirazu.dshmizar.store.ConversationCache
 import me.shirazu.dshmizar.store.EncryptedAccountStore
 import me.shirazu.mizar.kit.account.AccountClient
@@ -313,6 +317,8 @@ data class UiState(
     val modelCatalog: ModelCatalog? = null,
     val permissionCatalog: PermissionCatalog? = null,
     val modelChoice: Map<String, ModelSelection> = emptyMap(),
+    /** Goal, plan, Git, skills and one-shot rewrite state for the live host. */
+    val hostTools: HostToolsUiState = HostToolsUiState(),
     /** The model a session started from the home screen should begin on. */
     val newSessionModel: ModelSelection? = null,
     val problem: String? = null,
@@ -516,6 +522,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val activity = ActivityStore(application)
     private val indexStore: SessionIndexStore = FileSessionIndexStore(application)
     private val conversationCache = ConversationCache(application)
+    private val skillCache = FileAgentSkillStore(application)
     private val stashFileStore = StashFileStore(File(application.filesDir, "MizarStash"))
     private val stash = StashCoordinator(
         store = stashFileStore,
@@ -1344,6 +1351,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             stopWatchers()
             ownership.current?.disconnect()
             ownership.release()
+            hostTools.onDisconnected()
             liveTurn.hide()
             announcements.clear()
             clearAttachments()
@@ -1485,6 +1493,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stopWatchers()
         ownership.current?.disconnect()
         ownership.release()
+        hostTools.onDisconnected()
         if (_state.value.host?.storageKey != host.storageKey) {
             clearAttachments()
             _state.update {
@@ -1714,6 +1723,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 latencyHistory = emptyList(),
             )
         }
+        if (_state.value.localAgentActive) hostTools.onDisconnected() else hostTools.onConnected()
     }
 
     /**
@@ -1820,7 +1830,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             socket = SocketMonitor(socket),
             // A replaced socket failing later is old news, and two loops would fight.
             isLive = { ownership.owns(socket) },
-            onFailed = { message -> beginReconnect(host, message) },
+            onFailed = { message ->
+                hostTools.onDisconnected()
+                beginReconnect(host, message)
+            },
         )
     }
 
@@ -2056,6 +2069,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ownership.current?.disconnect()
             ownership.release()
             clearAttachments()
+            hostTools.onDisconnected()
             _state.update {
                 it.withoutHostScope()
             }
@@ -2072,10 +2086,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 stopWatchers()
                 ownership.current?.disconnect()
                 ownership.release()
+                hostTools.onDisconnected()
             }
             credentials.remove(hostId)
             indexStore.remove(hostId)
             stash.remove(hostId)
+            hostTools.forgetHost(hostId)
             val hosts = loadScopedHosts()
             if (wasOpen) {
                 _state.update {
@@ -2809,6 +2825,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             stopWatchers()
             ownership.current?.disconnect()
             ownership.release()
+            hostTools.onDisconnected()
             val socket = MizarConnection(
                 localAgent.configuration(),
                 traffic,
@@ -2865,6 +2882,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             stopWatchers()
             ownership.current?.disconnect()
             ownership.release()
+            hostTools.onDisconnected()
             _state.update {
                 it.copy(
                     localAgentActive = false,
@@ -2993,6 +3011,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 activityError = null,
             )
         }
+        hostTools.sessionChanged()
         activityPanel.cancel()
         clearAttachments()
         // The state channel belongs to the open session: switching away drops the
@@ -3111,7 +3130,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun loadTurnDetail(turn: Int) = conversation.loadTurnDetail(turn)
 
 
-    fun sendPrompt(text: String) = prompts.send(text, steer = shouldSteer())
+    fun sendPrompt(text: String) {
+        hostTools.cancelEnhancement()
+        prompts.send(text, steer = shouldSteer())
+    }
 
     /** Whether this submission should guide the running turn instead of queueing. */
     private fun shouldSteer(): Boolean =
@@ -3344,6 +3366,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun afterTurnSettled(sessionId: String) {
         val current = _state.value
         if (current.selectedSessionId == sessionId) {
+            hostTools.refreshGoalPlan()
+            hostTools.refreshWorkspaceGit()
             refreshConversationQuietly()
         } else {
             // Not on screen: the list is what shows it, and the badge is about to stop.
@@ -3378,6 +3402,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun answerQuestions(callId: String, answers: List<QuestionAnswer>) =
         interactions.answerQuestions(callId, answers)
+
+    // ── host tools ──────────────────────────────────────────────────────────
+    //
+    // Goal, plan, Git, skills and host-model rewrites share one coordinator. It
+    // stamps every request with the host, session and connection generation so a
+    // late answer cannot cross a session switch or a replaced socket.
+
+    private val hostTools = HostToolsCoordinator(
+        store = store,
+        scope = viewModelScope,
+        epoch = { ownership.currentEpoch },
+        link = { ownership.current?.let { socket -> SocketHostToolsLink(socket) } },
+        skillStore = skillCache,
+    )
+
+    /** Ask the explicit model already chosen for this session to rewrite a draft. */
+    fun enhancePrompt(draft: String, intent: HostPromptEnhanceIntent) =
+        hostTools.enhancePrompt(draft, intent)
+
+    /** Cancel a host rewrite as soon as the operator changes the draft. */
+    fun onComposerDraftChanged(draft: String) = hostTools.onDraftChanged(draft)
+
+    /** Cancel the current host rewrite without touching the draft. */
+    fun cancelHostPromptEnhancement() = hostTools.cancelEnhancement()
+
+    /** Clear a suggestion after the field has accepted it. */
+    fun consumeHostPromptSuggestion() = hostTools.consumeSuggestion()
 
     // ── catalogs, model, permissions ────────────────────────────────────────
     //
