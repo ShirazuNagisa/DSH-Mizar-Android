@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -120,7 +121,7 @@ class PushRuntimeInstrumentationTest {
                 ),
             ),
         )
-        assertNull(awaitNotification(identity.activityTag))
+        assertNull(awaitNotification(identity.activityTag, present = false))
     }
 
     @Test
@@ -279,13 +280,18 @@ class PushRuntimeInstrumentationTest {
         "sentAt" to sentAt.toString(),
     )
 
-    private fun awaitNotification(tag: String): android.service.notification.StatusBarNotification? {
+    private fun awaitNotification(
+        tag: String,
+        present: Boolean = true,
+    ): android.service.notification.StatusBarNotification? {
         val manager = context.getSystemService(NotificationManager::class.java)
-        val deadline = System.currentTimeMillis() + 3_000
-        while (System.currentTimeMillis() < deadline) {
-            manager.activeNotifications.firstOrNull { it.tag == tag }?.let { return it }
+        val deadline = SystemClock.elapsedRealtime() + 3_000
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val observed = manager.activeNotifications.firstOrNull { it.tag == tag }
+            if (present && observed != null) return observed
+            if (!present && observed == null) return null
             Thread.sleep(50)
         }
-        return null
+        return manager.activeNotifications.firstOrNull { it.tag == tag }
     }
 }
