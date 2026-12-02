@@ -698,7 +698,7 @@ fun SessionScreen(
                                     // Rewriting history is not part of this action. The
                                     // prompt goes back into the selected session's draft,
                                     // where the operator can revise it before sending.
-                                    draft = prompt
+                                    model.replaceComposerDraft(prompt)
                                     scope.launch { snackbar.showSnackbar(draftMessage) }
                                 },
                                 onRetry = { model.sendPrompt(it) },
