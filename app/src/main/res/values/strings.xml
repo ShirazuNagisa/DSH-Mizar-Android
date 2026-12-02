@@ -211,6 +211,14 @@
     <string name="localagent_models_invalid_address">Enter an HTTP or HTTPS address.</string>
     <string name="localagent_models_missing_key">Enter an API key or keep an existing one.</string>
     <string name="localagent_models_missing_model">Test the connection or enter a model id.</string>
+    <string name="localagent_workspace_create_menu">Create local workspace</string>
+    <string name="localagent_workspace_title">New local workspace</string>
+    <string name="localagent_workspace_note">Create a folder inside the local agent’s sandbox. New sessions use paths relative to that folder.</string>
+    <string name="localagent_workspace_name">Workspace name</string>
+    <string name="localagent_workspace_create">Create</string>
+    <string name="localagent_workspace_empty">Enter a workspace name.</string>
+    <string name="localagent_workspace_too_long">Use 64 characters or fewer.</string>
+    <string name="localagent_workspace_invalid">Do not use slashes, control characters, or a leading dot.</string>
     <string name="show_more">Show %1$d more</string>
     <string name="dismiss">Dismiss</string>
     <string name="choose_mac">Choose another computer</string>

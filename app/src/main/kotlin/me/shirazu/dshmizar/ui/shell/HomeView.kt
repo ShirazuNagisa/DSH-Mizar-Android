@@ -71,6 +71,7 @@ import me.shirazu.mizar.kit.ModelSelection
 import me.shirazu.dshmizar.ui.settings.NewSessionDialog
 import androidx.compose.animation.core.animateFloatAsState
 import me.shirazu.dshmizar.ui.design.Motion
+import me.shirazu.dshmizar.ui.localagent.LocalWorkspaceDialog
 
 /**
  * The conversation pane with no conversation in it -- which is a place to start
@@ -90,6 +91,7 @@ fun HomeView(
     // Where the new session will work. Defaults to the first workspace, and
     // follows the list if the choice disappears.
     var workspace by remember { mutableStateOf<String?>(null) }
+    var creatingLocalWorkspace by remember { mutableStateOf(false) }
     // The host's workspaces are the authority on what can be started and what each
     // workspace is called; the session-derived groups are only a fallback for a
     // host whose `workspace.list` this app could not read.
@@ -269,11 +271,22 @@ fun HomeView(
                     state = state,
                     model = model,
                     onSelect = { workspace = it },
+                    onCreateLocalWorkspace = { creatingLocalWorkspace = true },
                 )
                 Spacer(Modifier.weight(1f))
                 HomeModelPill(state = state, onChoose = { model.setHomeModel(it) })
             }
         }
+    }
+    if (creatingLocalWorkspace && state.localAgentActive) {
+        LocalWorkspaceDialog(
+            model = model,
+            onDismiss = { creatingLocalWorkspace = false },
+            onCreated = { path ->
+                creatingLocalWorkspace = false
+                workspace = path
+            },
+        )
     }
 }
 
@@ -286,6 +299,7 @@ private fun WorkspaceMenu(
     state: UiState,
     model: AppViewModel,
     onSelect: (String) -> Unit,
+    onCreateLocalWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -351,6 +365,15 @@ private fun WorkspaceMenu(
                     choosingOther = true
                 },
             )
+            if (state.localAgentActive) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.localagent_workspace_create_menu)) },
+                    onClick = {
+                        open = false
+                        onCreateLocalWorkspace()
+                    },
+                )
+            }
         }
         AnchoredPopover(
             expanded = choosingOther,

@@ -26,6 +26,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import me.shirazu.dshmizar.domain.ActivityCoordinator
@@ -3255,6 +3256,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Open a short-lived settings connection to the local model configuration. */
     fun newLocalModelSettingsSession(): me.shirazu.dshmizar.localagent.LocalModelSettingsSession =
         me.shirazu.dshmizar.localagent.LocalModelSettingsSession(localAgent)
+
+    /**
+     * Create a folder in the local kernel, refresh the existing workspace list,
+     * and return its path so the composer can select it immediately.
+     */
+    fun createLocalWorkspace(
+        name: String,
+        onFinished: (Result<String>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val socket = ownership.current
+            if (!_state.value.localAgentActive || socket == null) {
+                onFinished(Result.failure(IllegalStateException("the local agent is not connected")))
+                return@launch
+            }
+            val result = runCatching {
+                val answer = socket.request(
+                    "workspace.create",
+                    me.shirazu.dshmizar.localagent.LocalWorkspaceProtocol.createPayload(name),
+                )
+                val path = me.shirazu.dshmizar.localagent.LocalWorkspaceProtocol.createdPath(answer)
+                    ?: throw IllegalStateException("workspace.create answered without a path")
+                refreshSessionsNow()
+                path
+            }
+            withContext(Dispatchers.Main) { onFinished(result) }
+        }
+    }
 
     /** Read the on-device agent's status for the picker, the settings page and the guide. */
     fun refreshLocalAgentStatus() {
