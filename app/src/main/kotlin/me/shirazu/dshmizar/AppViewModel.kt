@@ -1089,6 +1089,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     BuildConfig.ACCOUNT_BASE_URL,
                     connection.room,
                 ) ?: throw IllegalStateException("the account service named a room this build cannot dial")
+                val serverScope = _state.value.serverSelection.scope(session.profile.id)
+                val existing = ServerScope.accountDesktopPairing(
+                    hosts = credentials.loadAll(),
+                    serverScope = serverScope,
+                    accountDesktopId = desktop.deviceId,
+                )
                 val pending = PairedHost(
                     hostId = "",
                     hostName = desktop.name.ifBlank { desktop.model.ifBlank { desktop.deviceId } },
@@ -1096,9 +1102,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     baseUrl = base.trimEnd('/'),
                     deviceId = "",
                     deviceToken = connection.token,
-                    pairingId = UUID.randomUUID().toString(),
+                    pairedAtMillis = existing?.pairedAtMillis ?: System.currentTimeMillis(),
+                    pairingId = existing?.pairingId ?: UUID.randomUUID().toString(),
                     accountDesktopId = desktop.deviceId,
-                    serverScope = _state.value.serverSelection.scope(session.profile.id),
+                    serverScope = serverScope,
+                    label = existing?.label,
                 )
                 _state.update {
                     it.copy(
@@ -1784,9 +1792,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     return@launch
                 }
+                val serverScope = selection.scope(accountId)
+                val existing = ServerScope.manualPairing(
+                    hosts = credentials.loadAll(),
+                    serverScope = serverScope,
+                    hostId = outcome.host.hostId,
+                    deviceId = outcome.host.deviceId,
+                )
                 val paired = outcome.host.copy(
-                    serverScope = selection.scope(accountId),
-                    pairingId = UUID.randomUUID().toString(),
+                    serverScope = serverScope,
+                    pairedAtMillis = existing?.pairedAtMillis ?: outcome.host.pairedAtMillis,
+                    pairingId = existing?.pairingId ?: UUID.randomUUID().toString(),
+                    label = existing?.label ?: outcome.host.label,
                 )
                 note("paired over ${outcome.route.label}")
                 credentials.save(paired)

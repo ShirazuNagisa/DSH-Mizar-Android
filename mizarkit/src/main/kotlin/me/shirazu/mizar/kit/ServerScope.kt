@@ -29,6 +29,32 @@ object ServerScope {
             .sortedBy { it.pairedAtMillis }
     }
 
+    /** Reuse an account-created pairing instead of minting a second storage identity. */
+    fun accountDesktopPairing(
+        hosts: List<PairedHost>,
+        serverScope: String,
+        accountDesktopId: String,
+    ): PairedHost? = hosts
+        .filter {
+            it.serverScope == serverScope &&
+                it.accountDesktopId == accountDesktopId
+        }
+        .maxByOrNull { it.pairedAtMillis }
+
+    /** Reuse a manual pairing when the canonical host and phone identity are unchanged. */
+    fun manualPairing(
+        hosts: List<PairedHost>,
+        serverScope: String,
+        hostId: String,
+        deviceId: String,
+    ): PairedHost? = hosts
+        .filter {
+            it.serverScope == serverScope &&
+                it.hostId == hostId &&
+                it.deviceId == deviceId
+        }
+        .maxByOrNull { it.pairedAtMillis }
+
     /** Scope inferred for a pairing written before server scoping existed. */
     fun inferLegacy(
         host: PairedHost,

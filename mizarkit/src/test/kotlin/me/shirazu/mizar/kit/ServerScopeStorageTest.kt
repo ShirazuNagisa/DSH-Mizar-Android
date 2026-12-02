@@ -121,4 +121,53 @@ class ServerScopeStorageTest {
         assertEquals("protocol-host-1", bound.hostId)
         assertEquals("phone-device-1", bound.deviceId)
     }
+
+    @Test
+    fun `account desktop and manual pairing reuse one stable identity`() {
+        val accountHost = host("official:user-1", "token").copy(
+            hostId = "protocol-host-1",
+            deviceId = "phone-device-1",
+            pairingId = "pairing-account",
+            accountDesktopId = "account-desktop-1",
+            label = "Studio",
+        )
+        val manualHost = host("official:user-1", "manual-token").copy(
+            hostId = "manual-host-1",
+            deviceId = "phone-device-1",
+            pairingId = "pairing-manual",
+        )
+        val hosts = listOf(accountHost, manualHost)
+
+        assertEquals(
+            accountHost,
+            ServerScope.accountDesktopPairing(hosts, "official:user-1", "account-desktop-1"),
+        )
+        assertEquals("Studio", ServerScope.accountDesktopPairing(hosts, "official:user-1", "account-desktop-1")?.label)
+        assertEquals(
+            manualHost,
+            ServerScope.manualPairing(hosts, "official:user-1", "manual-host-1", "phone-device-1"),
+        )
+        assertEquals(
+            null,
+            ServerScope.accountDesktopPairing(hosts, "official:user-2", "account-desktop-1"),
+        )
+    }
+
+    @Test
+    fun `rebinding an account desktop replaces one record instead of creating a second`() = runBlocking {
+        val pending = host("official:user-1", "old-token").copy(
+            hostId = "",
+            deviceId = "",
+            pairingId = "pairing-1",
+            accountDesktopId = "account-desktop-1",
+        )
+        val store = InMemoryCredentialStore(listOf(pending))
+
+        store.save(pending.copy(deviceToken = "minted-again"))
+        store.save(pending.copy(hostId = "protocol-host-1", deviceId = "phone-device-1"))
+
+        assertEquals(1, store.loadAll().size)
+        assertEquals("protocol-host-1", store.loadAll().single().hostId)
+        assertEquals("phone-device-1", store.loadAll().single().deviceId)
+    }
 }
