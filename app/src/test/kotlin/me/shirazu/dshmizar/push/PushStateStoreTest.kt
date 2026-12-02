@@ -34,45 +34,40 @@ class PushStateStoreTest {
     }
 
     @Test
-    fun `newer activity revisions win even when they arrive late`() {
+    fun `host restart revision reset cannot hide a newer activity timestamp`() {
         val store = store()
 
-        val newest = store.accept(
+        val beforeRestart = store.accept(
             identity,
-            activity(eventId = "active-20", revision = 20, state = "active"),
+            activity(eventId = "active-high-rev", revision = 20, state = "active", sentAt = 200),
         ) as PushAcceptResult.Accepted
-        val stale = store.accept(
+        val afterRestart = store.accept(
             identity,
-            activity(eventId = "idle-19", revision = 19, state = "idle"),
-        ) as PushAcceptResult.Accepted
-        val later = store.accept(
-            identity,
-            activity(eventId = "idle-21", revision = 21, state = "idle"),
+            activity(eventId = "idle-low-rev", revision = 0, state = "idle", sentAt = 201),
         ) as PushAcceptResult.Accepted
 
-        assertTrue(newest.projection?.isActive == true)
-        assertFalse(stale.projectionChanged)
-        assertTrue(stale.projection?.isActive == true)
-        assertTrue(later.projectionChanged)
-        assertFalse(later.projection?.isActive == true)
+        assertTrue(beforeRestart.projection?.isActive == true)
+        assertTrue(afterRestart.projectionChanged)
+        assertFalse(afterRestart.projection?.isActive == true)
     }
 
     @Test
-    fun `same revision uses sentAt and eventId as deterministic tie breakers`() {
+    fun `relay semantic ordering is sentAt then revision at the same millisecond`() {
         val store = store()
         store.accept(identity, activity(eventId = "event-a", revision = 4, sentAt = 100))
-        val newerAt = store.accept(
+        val sameMillisNewerRevision = store.accept(
             identity,
-            activity(eventId = "event-b", revision = 4, sentAt = 101),
+            activity(eventId = "event-b", revision = 5, sentAt = 100),
         ) as PushAcceptResult.Accepted
-        val staleAt = store.accept(
+        val sameAuthorityConflict = store.accept(
             identity,
-            activity(eventId = "event-c", revision = 4, sentAt = 99),
+            activity(eventId = "event-c", revision = 5, sentAt = 100),
         ) as PushAcceptResult.Accepted
 
-        assertTrue(newerAt.projectionChanged)
-        assertEquals("event-b", newerAt.projection?.eventId)
-        assertFalse(staleAt.projectionChanged)
+        assertTrue(sameMillisNewerRevision.projectionChanged)
+        assertEquals("event-b", sameMillisNewerRevision.projection?.eventId)
+        assertFalse("the first event at equal authority stays in place", sameAuthorityConflict.projectionChanged)
+        assertEquals("event-b", sameAuthorityConflict.projection?.eventId)
     }
 
     @Test
@@ -88,8 +83,7 @@ class PushStateStoreTest {
             pool.submit {
                 ready.countDown()
                 start.await()
-                val outcome = if (index % 2 == 0) "allowed-once" else "rejected"
-                if (store.claimAction(identity, "event-race", outcome)) claims.incrementAndGet()
+                if (store.claimAction(identity, "event-race")) claims.incrementAndGet()
             }
         }
         assertTrue(ready.await(5, TimeUnit.SECONDS))
@@ -104,6 +98,40 @@ class PushStateStoreTest {
     fun `navigation is idempotent across fresh store instances`() {
         assertTrue(store().claimNavigation(identity, "event-route"))
         assertFalse(store().claimNavigation(identity, "event-route"))
+    }
+
+    @Test
+    fun `two instances racing a restart dedupe one event`() {
+        val first = store()
+        val second = store()
+        val ready = CountDownLatch(2)
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        val accepted = AtomicInteger(0)
+
+        listOf(first, second).forEach { store ->
+            pool.submit {
+                ready.countDown()
+                start.await()
+                if (store.accept(identity, alert("event-two-instances")) is PushAcceptResult.Accepted) {
+                    accepted.incrementAndGet()
+                }
+            }
+        }
+        assertTrue(ready.await(5, TimeUnit.SECONDS))
+        start.countDown()
+        pool.shutdown()
+        assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS))
+
+        assertEquals(1, accepted.get())
+    }
+
+    @Test
+    fun `a released action can be retried`() {
+        val store = store()
+        assertTrue(store.claimAction(identity, "event-action"))
+        store.releaseAction(identity, "event-action")
+        assertTrue(store().claimAction(identity, "event-action"))
     }
 
     private fun store() = PushStateStore(stateFile)
