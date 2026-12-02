@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -70,16 +72,22 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.ui.design.mizarPerform
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.ComposerInputUiState
+import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.domain.HostEnhancementIssue
 import me.shirazu.dshmizar.domain.HostEnhancementPhase
 import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
@@ -120,8 +128,8 @@ import kotlin.math.sin
 @Composable
 internal fun Composer(
     state: UiState,
-    draft: String,
-    onDraft: (String) -> Unit,
+    input: ComposerInputUiState,
+    onDraft: (String, TextRange) -> Unit,
     running: Boolean,
     onChooseModel: (me.shirazu.mizar.kit.ModelSelection) -> Unit,
     onCommand: (String) -> Unit,
@@ -129,6 +137,13 @@ internal fun Composer(
     onCancelEnhancement: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
+    onPendingSend: () -> Unit = {},
+    onPendingReturn: () -> Unit = {},
+    onPendingDelete: () -> Unit = {},
+    onDismissNotice: () -> Unit = {},
+    onDictationStart: () -> Unit = {},
+    onDictationEnd: () -> Unit = {},
+    dictationSupported: Boolean = false,
     /** Whether the stop button's companion may go round: it is the one running
      *  mark in view. Otherwise it parks. */
     orbit: Boolean = false,
@@ -146,8 +161,17 @@ internal fun Composer(
 ) {
     var focused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val fieldValue = remember(input.draft, input.selectionStart, input.selectionEnd) {
+        TextFieldValue(
+            text = input.draft,
+            selection = TextRange(input.selectionStart, input.selectionEnd),
+        )
+    }
+    LaunchedEffect(input.focusRequest) {
+        if (input.focusRequest > 0) focusRequester.requestFocus()
+    }
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val sendable = draft.isNotBlank() || hasAttachments
+    val sendable = input.draft.isNotBlank() || hasAttachments
     // Each window grows out of the chip that opens it; the chips own their
     // windows, so the screen above never has to know they exist.
     var showingModel by remember { mutableStateOf(false) }
@@ -168,6 +192,22 @@ internal fun Composer(
             .padding(horizontal = 10.dp)
             .padding(bottom = 14.dp),
     ) {
+        input.pending?.let { pending ->
+            PendingPromptBar(
+                prompt = pending,
+                sending = input.pendingSending,
+                onSend = onPendingSend,
+                onReturn = onPendingReturn,
+                onDelete = onPendingDelete,
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        input.notice?.let { notice ->
+            ComposerNotice(
+                text = stringResource(notice.messageRes()),
+                onDismiss = onDismissNotice,
+            )
+        }
         // The field is its own slab now, and the send key rides at its right
         // end; the chips are not the field's contents, they are its company,
         // in a row of their own a breath below it.
@@ -184,7 +224,7 @@ internal fun Composer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                if (draft.isEmpty()) {
+                if (input.draft.isEmpty()) {
                     Text(
                         stringResource(R.string.composer_hint),
                         style = MaterialTheme.typography.bodyLarge,
@@ -193,8 +233,10 @@ internal fun Composer(
                     )
                 }
                 BasicTextField(
-                    value = draft,
-                    onValueChange = onDraft,
+                    value = fieldValue,
+                    onValueChange = { value ->
+                        onDraft(value.text, value.selection)
+                    },
                     maxLines = 8,
                     // Enter sends, as it does on the desktop. A multi-line draft is still
                     // possible -- the field grows -- but the key that people expect to
@@ -216,6 +258,13 @@ internal fun Composer(
                             onFocusChanged(it.isFocused)
                         }
                         .padding(start = 20.dp),
+                )
+            }
+            if (dictationSupported) {
+                DictationButton(
+                    active = input.dictationPhase != me.shirazu.dshmizar.ComposerDictationPhase.IDLE,
+                    onStart = onDictationStart,
+                    onEnd = onDictationEnd,
                 )
             }
             Box(modifier = Modifier.padding(end = 8.dp)) {
@@ -317,7 +366,7 @@ internal fun Composer(
                     showingEnhancement = false
                     onEnhancePrompt(intent)
                 },
-                enhancementEnabled = draft.isNotBlank(),
+                enhancementEnabled = input.draft.isNotBlank(),
                 enhancementModelLabel = enhancementModelLabel,
                 onCompactContext = {
                     showingContext = false
@@ -327,6 +376,57 @@ internal fun Composer(
             )
         }
     }
+}
+
+/** Hold to record. Releasing hands the transcript to the field's captured caret. */
+@Composable
+private fun DictationButton(
+    active: Boolean,
+    onStart: () -> Unit,
+    onEnd: () -> Unit,
+) {
+    val description = stringResource(R.string.composer_dictation_hold)
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .background(
+                if (active) MaterialTheme.colorScheme.primaryContainer
+                else Glass.fill(),
+                CircleShape,
+            )
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        onStart()
+                        tryAwaitRelease()
+                        onEnd()
+                    },
+                )
+            }
+            .semantics { contentDescription = description }
+            .testTag("composer.dictation.hold"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            Icons.Default.Mic,
+            contentDescription = null,
+            tint = if (active) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+private fun ComposerNotice.messageRes(): Int = when (this) {
+    ComposerNotice.SEND_FAILED_KEPT -> R.string.composer_send_failed_kept
+    ComposerNotice.PENDING_SEND_FAILED -> R.string.composer_pending_send_failed
+    ComposerNotice.DICTATION_NEEDS_PERMISSION -> R.string.composer_dictation_permission
+    ComposerNotice.DICTATION_UNAVAILABLE -> R.string.composer_dictation_unavailable
+    ComposerNotice.DICTATION_LANGUAGE_UNAVAILABLE -> R.string.composer_dictation_language
+    ComposerNotice.DICTATION_EMPTY -> R.string.composer_dictation_empty
+    ComposerNotice.DICTATION_FAILED -> R.string.composer_dictation_failed
+    ComposerNotice.ENHANCEMENT_UNAVAILABLE -> R.string.composer_enhancement_unavailable
+    ComposerNotice.ENHANCEMENT_FAILED_KEPT -> R.string.composer_enhancement_failed_kept
 }
 
 private val Arrangement6 = Arrangement.spacedBy(6.dp)

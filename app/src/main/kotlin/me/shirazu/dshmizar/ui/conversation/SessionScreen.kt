@@ -146,7 +146,6 @@ fun SessionScreen(
         scope.launch { snackbar.showSnackbar(copiedMessage) }
     }
     val list = listState ?: rememberLazyListState()
-    var draft by remember { mutableStateOf("") }
     val hostSuggestion = state.hostTools.enhancement.suggestion
     LaunchedEffect(
         hostSuggestion?.sessionId,
@@ -155,9 +154,10 @@ fun SessionScreen(
         state.selectedSessionId,
     ) {
         val suggestion = hostSuggestion ?: return@LaunchedEffect
-        if (suggestion.sessionId == state.selectedSessionId && draft == suggestion.originalDraft) {
-            draft = suggestion.text
-            model.onComposerDraftChanged(draft)
+        if (suggestion.sessionId == state.selectedSessionId &&
+            state.composer.draft == suggestion.originalDraft
+        ) {
+            model.replaceComposerDraft(suggestion.text)
         }
         model.consumeHostPromptSuggestion()
     }
@@ -550,10 +550,13 @@ fun SessionScreen(
                 }
                 Composer(
                     state = state,
-                    draft = draft,
-                    onDraft = {
-                        draft = it
-                        model.onComposerDraftChanged(it)
+                    input = state.composer,
+                    onDraft = { text, selection ->
+                        model.onComposerDraftChanged(
+                            text,
+                            selectionStart = selection.start,
+                            selectionEnd = selection.end,
+                        )
                     },
                     running = running,
                     hasAttachments = state.attachments.any { it.readyId != null },
@@ -564,24 +567,29 @@ fun SessionScreen(
                     onPickPhoto = { photoPicker.launch("image/*") },
                     onPickFile = { filePicker.launch("*/*") },
                     onChooseModel = { selection -> model.setModel(selection) },
-                    onEnhancePrompt = { intent -> model.enhancePrompt(draft, intent) },
+                    onEnhancePrompt = { intent -> model.enhancePrompt(state.composer.draft, intent) },
                     onCancelEnhancement = { model.cancelHostPromptEnhancement() },
+                    onPendingSend = { model.sendPendingComposer(running) },
+                    onPendingReturn = { model.returnPendingComposer() },
+                    onPendingDelete = { model.deletePendingComposer() },
+                    onDismissNotice = { model.dismissComposerNotice() },
                     // Compacting is a session command, not a paid feature; a running
                     // turn is the only thing that makes it meaningless.
                     onCompactContext = { model.compactSession() },
                     compactContextEnabled = !state.busy && state.selectedSessionId != null,
                     onCommand = { slash ->
                         // Into the draft: the operator finishes the sentence.
-                        draft = if (draft.isBlank()) "$slash " else "$draft $slash "
+                        val current = state.composer.draft
+                        val next = if (current.isBlank()) "$slash " else "$current $slash "
+                        model.onComposerDraftChanged(next, next.length, next.length)
                     },
                     onSend = {
-                        val text = draft
-                        draft = ""
+                        val text = state.composer.draft
                         val from = ComposerGeometry.fieldBounds
                         if (!reduceMotion && from != null && atBottom) {
                             flight = FlightSpec(text, from, System.nanoTime())
                         }
-                        model.sendPrompt(text)
+                        model.submitComposer(running)
                     },
                     onStop = { model.cancelTurn() },
                     // Alcor goes round the stop button only while it is the one

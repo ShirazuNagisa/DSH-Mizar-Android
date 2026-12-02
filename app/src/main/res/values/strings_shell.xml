@@ -40,7 +40,7 @@
     <string name="shell_settings_live_updates_unsupported">Not available on this version of Android</string>
     <string name="shell_settings_notifications_note">A notification whose kind is switched off is dropped when it arrives, whatever Android is set to. The line above is the system permission: if it says notifications are off, no switch here can bring them back.</string>
     <string name="shell_settings_steer_by_default">Default to guided send</string>
-    <string name="shell_settings_sending_note">On, a message sent while a turn is running is handed to the model immediately as guidance, without interrupting it. Off, it waits above the field and is sent when the turn ends; the bar can also send it as guidance now, put it back in the field, or throw it away.</string>
+    <string name="shell_settings_sending_note">On, a message sent while a turn is running is handed to the model immediately as guidance, without interrupting it. Off, it waits above the field without being sent automatically. You can send it as guidance now, put it back in the field, or throw it away.</string>
     <string name="shell_settings_transfer_note">Off is a rule, not a preference: this phone does not use the computer\'s local address at all, an open local link is closed at once, and reconnects use the relay.</string>
     <string name="shell_settings_local_agent_unavailable">The on-device agent is not included in this build yet. It is being ported behind its own module; this shelf is where its configuration and its stored sessions will live.</string>
     <string name="shell_settings_local_agent_models">Model configuration</string>

@@ -296,6 +296,29 @@ class SendCoordinatorTest {
     }
 
     @Test
+    fun `the result callback reports acceptance after the frame is away`() = runBlocking {
+        val f = Fixture()
+        val results = mutableListOf<Boolean>()
+
+        f.coordinator.send("hello", onResult = results::add)
+        f.settle()
+
+        assertEquals(listOf(true), results)
+    }
+
+    @Test
+    fun `the result callback reports refusal so the caller can keep the draft`() = runBlocking {
+        val f = Fixture()
+        f.server.answer = PromptResult(accepted = false)
+        val results = mutableListOf<Boolean>()
+
+        f.coordinator.send("hello", onResult = results::add)
+        f.settle()
+
+        assertEquals(listOf(false), results)
+    }
+
+    @Test
     fun `sending without a connection does nothing`() {
         val f = Fixture(connected = false)
 

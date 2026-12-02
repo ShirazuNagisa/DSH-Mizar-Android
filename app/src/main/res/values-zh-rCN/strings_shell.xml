@@ -37,7 +37,7 @@
     <string name="shell_settings_live_updates_unsupported">当前 Android 版本不支持</string>
     <string name="shell_settings_notifications_note">某一类通知关掉后，它到达时会被直接丢弃，与 Android 的系统设置无关。上面一行是系统权限：系统说通知关闭时，这里的开关都救不回来。</string>
     <string name="shell_settings_steer_by_default">默认引导发送</string>
-    <string name="shell_settings_sending_note">打开时，轮次运行中发出的消息会立即作为引导交给模型，不打断这一轮。关闭时它停在上方长条里，等这一轮结束再发送；长条也可以现在作为引导发出、放回输入框，或直接丢掉。</string>
+    <string name="shell_settings_sending_note">打开时，轮次运行中发出的消息会立即作为引导交给模型，不打断这一轮。关闭时它停在上方长条里，不会自动发送；你可以现在作为引导发出、放回输入框，或直接丢掉。</string>
     <string name="shell_settings_transfer_note">关闭是一条规则而不是偏好：这款手机会完全不使用电脑的局域网地址，已建立的局域网连接立即断开，重连改走中继。</string>
     <string name="shell_settings_local_agent_unavailable">此构建尚未包含本地 Agent。它正在独立模块里移植；这个位置将来放它的配置和保存在本机的会话。</string>
     <string name="shell_settings_local_agent_models">模型配置</string>
