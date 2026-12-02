@@ -50,5 +50,8 @@ interface AccountApi {
 
     suspend fun delete(token: String)
 
+    /** Sign out one other device; the service refuses this install. */
+    suspend fun removeDevice(token: String, deviceId: String)
+
     suspend fun redeem(token: String, code: String): AccountUser
 }

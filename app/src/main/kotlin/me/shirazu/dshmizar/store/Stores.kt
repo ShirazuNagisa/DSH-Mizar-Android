@@ -50,13 +50,13 @@ class EncryptedCredentialStore(context: Context) : CredentialStore {
     }
 
     override suspend fun save(host: PairedHost) = withContext(Dispatchers.IO) {
-        val current = loadAll().associateBy { it.hostId }.toMutableMap()
-        current[host.hostId] = host
+        val current = loadAll().associateBy { it.storageKey }.toMutableMap()
+        current[host.storageKey] = host
         write(current.values.sortedBy { it.pairedAtMillis })
     }
 
     override suspend fun remove(hostId: String) = withContext(Dispatchers.IO) {
-        val remaining = loadAll().filterNot { it.hostId == hostId }
+        val remaining = loadAll().filterNot { it.storageKey == hostId }
         if (remaining.isEmpty()) prefs.edit().remove(KEY).apply() else write(remaining)
     }
 
@@ -91,12 +91,16 @@ class FileSessionIndexStore(context: Context) : SessionIndexStore {
             .getOrNull() ?: return@withContext null
         // A file saved for another host is not this host's list. Refusing it here
         // means a renamed or reused id can never show somebody else's sessions.
-        if (index.hostId != hostId) null else index
+        when {
+            index.storageKey == hostId -> index
+            index.storageKey == null && index.hostId == hostId -> index
+            else -> null
+        }
     }
 
     override suspend fun save(index: SessionIndex) = withContext(Dispatchers.IO) {
         directory.mkdirs()
-        val target = fileFor(index.hostId)
+        val target = fileFor(index.storageKey ?: index.hostId)
         val temporary = File(directory, "${target.name}.tmp")
         temporary.writeText(WIRE_JSON.encodeToString(SessionIndex.serializer(), index))
         // Atomic-ish: a crash mid-write leaves the previous list intact rather than a

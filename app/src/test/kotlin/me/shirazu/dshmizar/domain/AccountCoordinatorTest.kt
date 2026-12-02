@@ -11,6 +11,7 @@ import me.shirazu.dshmizar.UiState
 import me.shirazu.mizar.kit.account.AccountApi
 import me.shirazu.mizar.kit.account.AccountAuth
 import me.shirazu.mizar.kit.account.AccountDevicePayload
+import me.shirazu.mizar.kit.account.AccountDesktop
 import me.shirazu.mizar.kit.account.AccountError
 import me.shirazu.mizar.kit.account.AccountSession
 import me.shirazu.mizar.kit.account.AccountStoring
@@ -56,6 +57,7 @@ class AccountCoordinatorTest {
             openBrowser = { events += "browser"; true },
             onIdentityChanged = { events += "identity" },
             onPlanChanged = { events += "plan" },
+            onDeviceRemoved = { events += "removed:$it" },
         )
 
         val account get() = state.value.account
@@ -170,6 +172,10 @@ class AccountCoordinatorTest {
             deleteFailure?.let { throw it }
         }
 
+        override suspend fun removeDevice(token: String, deviceId: String) {
+            events += "removeDevice:$deviceId"
+        }
+
         override suspend fun redeem(token: String, code: String): AccountUser {
             events += "redeem"
             return redeemed ?: user
@@ -189,6 +195,23 @@ class AccountCoordinatorTest {
         // The relay reads the identity once, at the upgrade: without this the phone
         // would look signed in while the tunnel still carried the old identity.
         assertEquals(listOf("login", "save", "identity"), f.events)
+    }
+
+    @Test
+    fun `adopting another account drops the previous computer directory`() {
+        val f = Fixture()
+        f.state.value = f.state.value.copy(
+            account = f.state.value.account.copy(
+                desktops = listOf(
+                    AccountDesktop(deviceId = "old", name = "Old account computer", online = true),
+                ),
+            ),
+        )
+
+        f.coordinator.login("shirazu", "password123")
+
+        assertTrue(f.account.desktops.isEmpty())
+        assertEquals(TOKEN, f.account.session?.token)
     }
 
     @Test
@@ -289,6 +312,34 @@ class AccountCoordinatorTest {
 
         assertEquals(listOf("delete", "clear", "identity"), f.events)
         assertNull(f.account.session)
+    }
+
+    @Test
+    fun `removing another device rereads the profile and keeps this session`() {
+        val f = Fixture(session())
+        f.api.user = AccountUser(
+            id = "u1",
+            username = "shirazu",
+            devices = emptyList(),
+        )
+
+        f.coordinator.removeDevice("device-2")
+
+        assertEquals(TOKEN, f.account.session?.token)
+        assertEquals("u1", f.account.profile?.id)
+        assertTrue("removeDevice:device-2" in f.events)
+        assertTrue("removed:device-2" in f.events)
+        assertTrue("me" in f.events)
+        assertTrue("save" in f.events)
+    }
+
+    @Test
+    fun `the current device cannot be removed from the account screen`() {
+        val f = Fixture(session())
+
+        f.coordinator.removeDevice("device-1")
+
+        assertTrue(f.events.none { it.startsWith("removeDevice:") })
     }
 
     @Test

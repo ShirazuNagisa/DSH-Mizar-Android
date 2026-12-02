@@ -67,6 +67,7 @@ import me.shirazu.dshmizar.ui.settings.SettingsNavRow
 import me.shirazu.dshmizar.ui.settings.SettingsNote
 import me.shirazu.dshmizar.ui.settings.SettingsPageHeader
 import me.shirazu.dshmizar.ui.settings.SettingsValueRow
+import me.shirazu.dshmizar.ui.settings.ServerSettingsPanel
 import me.shirazu.dshmizar.ui.settings.copyToClipboard
 import me.shirazu.dshmizar.ui.settings.openUrl
 import me.shirazu.dshmizar.ui.settings.shareArchive
@@ -88,6 +89,34 @@ import java.io.File
  */
 
 // MARK: - Account
+
+/** Official account relay or a verified self-hosted relay. */
+@Composable
+internal fun ServerSettingsPage(
+    state: UiState,
+    onVerify: (me.shirazu.mizar.kit.ServerSelection) -> Unit,
+    onDraftChanged: (me.shirazu.mizar.kit.ServerSelection) -> Unit,
+    onBack: () -> Unit,
+    onDone: () -> Unit,
+) {
+    Column {
+        SettingsPageHeader(stringResource(R.string.shell_topic_server), onBack, onDone)
+        ServerSettingsPanel(
+            selection = state.serverSelection,
+            verifying = state.serverVerifying,
+            error = state.serverError,
+            onVerify = onVerify,
+            onDraftChanged = onDraftChanged,
+        )
+        SettingsNote(
+            if (state.isSelfHosted) {
+                stringResource(R.string.server_self_hosted_settings_note)
+            } else {
+                stringResource(R.string.server_official_settings_note)
+            },
+        )
+    }
+}
 
 /** Who is signed in, what plan it pays for, and the two ways that plan is bought. */
 @Composable
@@ -146,6 +175,14 @@ internal fun NotificationsSettingsPage(
     val allowed = remember { NotificationManagerCompat.from(context).areNotificationsEnabled() }
     Column {
         SettingsPageHeader(stringResource(R.string.shell_topic_notifications), onBack, onDone)
+        if (state.isSelfHosted) {
+            SettingsValueRow(
+                icon = Icons.Default.Notifications,
+                title = stringResource(R.string.shell_settings_push_transport),
+                value = stringResource(R.string.shell_settings_push_unavailable),
+            )
+            SettingsNote(stringResource(R.string.shell_settings_self_hosted_push_note))
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()

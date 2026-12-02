@@ -248,6 +248,20 @@ class AccountClient(
         )
     }
 
+    override suspend fun removeDevice(token: String, deviceId: String) {
+        val answer = decode(
+            send("DELETE", "/devices/${deviceId.trim()}", token = token),
+            DeviceRemovalEnvelope.serializer(),
+        )
+        if (!answer.ok) {
+            throw AccountError(
+                code = "MALFORMED_RESPONSE",
+                message = "The account server did not confirm the device removal.",
+                status = 200,
+            )
+        }
+    }
+
     override suspend fun redeem(token: String, code: String): AccountUser = decode(
         send(
             "POST", "/invite/redeem", token = token,

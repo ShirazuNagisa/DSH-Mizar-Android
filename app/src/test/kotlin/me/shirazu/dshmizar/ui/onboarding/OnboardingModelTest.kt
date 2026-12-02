@@ -6,6 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import me.shirazu.mizar.kit.ServerMode
+import me.shirazu.mizar.kit.ServerSelection
 
 /**
  * The guide's page arithmetic and its version migration.
@@ -17,11 +19,12 @@ import org.junit.Test
 class OnboardingModelTest {
 
     @Test
-    fun `there are nine pages, and the order is the argument`() {
-        assertEquals(9, OnboardingStep.count)
+    fun `there are ten pages, and the order is the argument`() {
+        assertEquals(10, OnboardingStep.count)
         assertEquals(
             listOf(
                 "WELCOME",
+                "SERVER",
                 "DESKTOP",
                 "ACCOUNT",
                 "NETWORK",
@@ -40,7 +43,7 @@ class OnboardingModelTest {
         var state = OnboardingState()
         assertEquals(OnboardingStep.WELCOME, state.step)
         assertEquals(1, state.number)
-        assertEquals(9, state.count)
+        assertEquals(10, state.count)
         for (expected in OnboardingStep.entries.drop(1)) {
             state = state.advance()
             assertEquals(expected, state.step)
@@ -49,6 +52,39 @@ class OnboardingModelTest {
         assertEquals(OnboardingStep.SUMMARY, state.step)
         assertEquals(state, state.advance())
         assertTrue(state.isLastStep)
+    }
+
+    @Test
+    fun `self-hosted mode skips the official account and plan pages`() {
+        val state = OnboardingState(
+            step = OnboardingStep.SERVER,
+            server = ServerSelection(mode = ServerMode.SELF_HOSTED, origin = "relay.example.com"),
+        )
+        assertEquals(
+            listOf(
+                OnboardingStep.WELCOME,
+                OnboardingStep.SERVER,
+                OnboardingStep.DESKTOP,
+                OnboardingStep.NETWORK,
+                OnboardingStep.AGENT,
+                OnboardingStep.ALERTS,
+                OnboardingStep.REFRESH,
+                OnboardingStep.SUMMARY,
+            ),
+            state.visibleSteps,
+        )
+        assertEquals(OnboardingStep.DESKTOP, state.advance().step)
+        assertEquals(OnboardingStep.WELCOME, state.back().step)
+    }
+
+    @Test
+    fun `the server page cannot be left while verification failed`() {
+        val failed = OnboardingState(
+            step = OnboardingStep.SERVER,
+            serverReady = false,
+        )
+        assertFalse(failed.canAdvance)
+        assertTrue(failed.copy(serverReady = true).canAdvance)
     }
 
     @Test

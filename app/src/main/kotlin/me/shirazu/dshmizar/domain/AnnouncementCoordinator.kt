@@ -276,6 +276,15 @@ internal class AnnouncementCoordinator(
         runningToken = null
     }
 
+    /** Remove every old-scope banner before another account/server is shown. */
+    fun clear() {
+        stop()
+        dismissJob?.cancel()
+        dismissJob = null
+        queue.clear()
+        mutable.value = mutable.value.copy(announcement = null, queued = 0)
+    }
+
     // -- Showing -------------------------------------------------------------
 
     /** Sort one socket event into the queue. */

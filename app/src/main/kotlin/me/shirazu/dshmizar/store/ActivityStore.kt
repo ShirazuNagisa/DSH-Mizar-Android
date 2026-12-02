@@ -5,6 +5,9 @@ import me.shirazu.dshmizar.domain.AgentEngine
 import me.shirazu.dshmizar.domain.AgentSurface
 import me.shirazu.dshmizar.domain.Preferences
 import me.shirazu.dshmizar.domain.RunningBaseline
+import me.shirazu.dshmizar.domain.ServerSelectionPreferences
+import me.shirazu.mizar.kit.ServerMode
+import me.shirazu.mizar.kit.ServerSelection
 
 /**
  * What the operator has already looked at.
@@ -14,7 +17,7 @@ import me.shirazu.dshmizar.domain.RunningBaseline
  * unavailable would be a poor trade. Keyed by host id, because "last opened" is a fact
  * about one machine's session list, not about the phone.
  */
-class ActivityStore(context: Context) : Preferences, RunningBaseline {
+class ActivityStore(context: Context) : Preferences, RunningBaseline, ServerSelectionPreferences {
 
     private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -153,8 +156,25 @@ class ActivityStore(context: Context) : Preferences, RunningBaseline {
     override fun localNetworkFirst(): Boolean = prefs.getBoolean(LAN_FIRST, false)
     fun setLocalNetworkFirst(on: Boolean) { prefs.edit().putBoolean(LAN_FIRST, on).apply() }
 
-    private fun key(hostId: String, suffix: String) = "$hostId/$suffix"
+    /** The relay choice, kept independently from the official account credential. */
+    override fun serverSelection(): ServerSelection = ServerSelection(
+        mode = when (prefs.getString(SERVER_MODE, null)) {
+            "selfhosted" -> ServerMode.SELF_HOSTED
+            else -> ServerMode.OFFICIAL
+        },
+        origin = prefs.getString(SERVER_ORIGIN, "").orEmpty(),
+        pin = prefs.getString(SERVER_PIN, "").orEmpty(),
+    )
 
+    fun setServerSelection(selection: ServerSelection) {
+        prefs.edit().apply {
+            putString(SERVER_MODE, if (selection.isSelfHosted) "selfhosted" else "official")
+            putString(SERVER_ORIGIN, selection.origin)
+            putString(SERVER_PIN, selection.pin)
+        }.apply()
+    }
+
+    private fun key(hostId: String, suffix: String) = "$hostId/$suffix"
 
     private companion object {
         const val FILE = "mizar-activity"
@@ -173,5 +193,8 @@ class ActivityStore(context: Context) : Preferences, RunningBaseline {
         const val ONBOARDING_VERSION = "onboarding-version"
         const val AGENT_ENGINE = "agent-engine"
         const val AGENT_SURFACE = "agent-surface"
+        const val SERVER_MODE = "server-mode"
+        const val SERVER_ORIGIN = "server-origin"
+        const val SERVER_PIN = "server-pin"
     }
 }

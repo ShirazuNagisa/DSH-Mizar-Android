@@ -12,6 +12,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class SessionIndex(
     val hostId: String,
+    /** The server-scoped storage key; absent on pre-scope indexes. */
+    val storageKey: String? = null,
     val sessions: List<SessionRow> = emptyList(),
     val titles: Map<String, String> = emptyMap(),
     val workspacePaths: List<String> = emptyList(),
@@ -38,13 +40,13 @@ class InMemorySessionIndexStore(initial: List<SessionIndex> = emptyList()) : Ses
     private val store = LinkedHashMap<String, SessionIndex>()
 
     init {
-        for (index in initial) store[index.hostId] = index
+        for (index in initial) store[index.storageKey ?: index.hostId] = index
     }
 
     override suspend fun load(hostId: String): SessionIndex? = store[hostId]
 
     override suspend fun save(index: SessionIndex) {
-        store[index.hostId] = index
+        store[index.storageKey ?: index.hostId] = index
     }
 
     override suspend fun remove(hostId: String) {

@@ -26,7 +26,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -114,6 +113,7 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
         onboardingOpen = state.onboardingOpen,
         accountPhase = state.account.phase,
         signedIn = state.account.session != null,
+        selfHosted = state.isSelfHosted,
     )
     Box(Modifier.fillMaxSize()) {
     Surface(modifier = Modifier.fillMaxSize()) {
@@ -150,7 +150,7 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
 
                     me.shirazu.dshmizar.domain.RootFlow.Stage.CONTENT -> when (state.phase) {
                     Phase.LAUNCHING -> Centered { CircularProgressIndicator() }
-                    Phase.UNPAIRED -> UnpairedScreen(model, state.account)
+                    Phase.UNPAIRED -> UnpairedScreen(model, state)
                     Phase.CONNECTING -> Centered {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator()
@@ -220,7 +220,7 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
         if (state.onboardingOpen) {
             val context = LocalContext.current
             val clipboard = LocalClipboardManager.current
-            var page by rememberSaveable { mutableIntStateOf(0) }
+            var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
             var refresh by remember { mutableStateOf(OnboardingRefresh()) }
             // The local-agent step needs the kernel's own answer; it is read when the
             // guide opens rather than at launch, because booting it costs a kernel.
@@ -234,10 +234,13 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
                     )
                 }
             }
-            val pages = OnboardingStep.entries
             val guide = OnboardingState(
-                step = pages[page.coerceIn(0, pages.lastIndex)],
+                step = step,
                 isUpdate = state.onboardingUpdate,
+                server = state.serverSelection,
+                serverReady = state.serverReady,
+                serverVerifying = state.serverVerifying,
+                serverError = state.serverError,
                 account = OnboardingAccount(
                     signedIn = state.account.session != null,
                     displayName = state.account.profile?.username,
@@ -259,10 +262,16 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
                 state = guide,
                 actions = OnboardingActions(
                     onNext = {
-                        if (page >= pages.lastIndex) model.finishOnboarding() else page += 1
+                        if (guide.isLastStep) {
+                            model.finishOnboarding()
+                        } else {
+                            step = guide.advance().step
+                        }
                     },
-                    onBack = { if (page > 0) page -= 1 },
+                    onBack = { step = guide.back().step },
                     onFinish = { model.finishOnboarding() },
+                    onVerifyServer = { model.verifyAndApplyServer(it) },
+                    onServerDraftChanged = { model.serverDraftChanged(it) },
                     onOpenDesktopDownload = { openUrl(context, OnboardingVersion.DESKTOP_RELEASE_URL) },
                     onCopyDesktopLink = {
                         clipboard.setText(AnnotatedString(OnboardingVersion.DESKTOP_RELEASE_URL))
