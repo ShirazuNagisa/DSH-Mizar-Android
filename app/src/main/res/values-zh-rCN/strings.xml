@@ -219,6 +219,19 @@
     <string name="system_label">系统</string>
 
     <string name="composer_hint">向你的 agent 提问…</string>
+    <string name="composer_pending_send">现在发送</string>
+    <string name="composer_pending_return">退回输入框</string>
+    <string name="composer_pending_delete">删除暂扣内容</string>
+    <string name="composer_send_failed_kept">消息未发送，草稿仍保留在这里。</string>
+    <string name="composer_pending_send_failed">暂扣消息未发送，仍保留在这里。</string>
+    <string name="composer_dictation_hold">按住听写</string>
+    <string name="composer_dictation_permission">允许麦克风访问后，再按住输入框听写。</string>
+    <string name="composer_dictation_unavailable">端侧听写不可用，键盘仍可继续输入。</string>
+    <string name="composer_dictation_language">端侧听写不支持当前语言，键盘仍可继续输入。</string>
+    <string name="composer_dictation_empty">没有听到内容，草稿保持不变。</string>
+    <string name="composer_dictation_failed">听写已停止，草稿保持不变。</string>
+    <string name="composer_enhancement_unavailable">端侧改写不可用。若电脑已连接，可选择电脑模型改写。</string>
+    <string name="composer_enhancement_failed_kept">改写失败，草稿保持不变。</string>
     <string name="send">发送</string>
     <string name="stop">停止</string>
     <string name="model">模型</string>

@@ -37,6 +37,7 @@ import me.shirazu.dshmizar.domain.CONVERSATION_REFRESH_PAGE
 import me.shirazu.dshmizar.domain.ConnectionMonitor
 import me.shirazu.dshmizar.domain.ConversationCoordinator
 import me.shirazu.dshmizar.domain.ConversationPrefetch
+import me.shirazu.dshmizar.domain.ComposerInputCoordinator
 import me.shirazu.dshmizar.domain.SendCoordinator
 import me.shirazu.dshmizar.domain.ReconnectCoordinator
 import me.shirazu.dshmizar.domain.RouteOutcome
@@ -73,6 +74,7 @@ import me.shirazu.dshmizar.push.LiveTurnCommands
 import me.shirazu.dshmizar.push.Notifications
 import me.shirazu.dshmizar.store.ActivityStore
 import me.shirazu.dshmizar.store.FileAgentSkillStore
+import me.shirazu.dshmizar.store.SharedPreferencesComposerDraftStore
 import me.shirazu.dshmizar.store.ConversationCache
 import me.shirazu.dshmizar.store.EncryptedAccountStore
 import me.shirazu.mizar.kit.account.AccountClient
@@ -407,6 +409,8 @@ data class UiState(
     val activityError: String? = null,
     /** Attachments staged for the next prompt, uploaded in the background. */
     val attachments: List<DraftAttachment> = emptyList(),
+    /** The draft and held prompt that belong to the open session. */
+    val composer: ComposerInputUiState = ComposerInputUiState(),
     /** The host's advertised attachment limits, read once per connection. */
     val attachmentCapabilities: AttachmentCapabilities? = null,
     /** An upload is still running; send is refused until every draft is ready. */
@@ -570,6 +574,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         note = ::note,
         transport = OkHttpStashTransport(),
     )
+    private val composerDrafts = SharedPreferencesComposerDraftStore(application)
     private val accounts: AccountStoring = EncryptedAccountStore(application)
     private val accountClient = AccountClient(
         baseUrl = BuildConfig.ACCOUNT_BASE_URL,
@@ -1715,6 +1720,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     stats = null,
                 )
             }
+            composerInput.open(null)
         }
     }
 
@@ -2518,6 +2524,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     phase = Phase.CONNECTING,
                 )
             }
+            composerInput.open(null)
             connect(host)
         }
     }
@@ -2561,6 +2568,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _state.update {
                 it.withoutHostScope()
             }
+            composerInput.open(null)
         }
     }
 
@@ -2586,6 +2594,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         hosts = hosts,
                     )
                 }
+                composerInput.open(null)
                 hosts.lastOrNull()?.let { connect(it) }
             } else {
                 _state.update { it.copy(hosts = hosts) }
@@ -3598,6 +3607,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 activityError = null,
             )
         }
+        composerInput.open(composerScope())
         hostTools.sessionChanged()
         activityPanel.cancel()
         clearAttachments()
@@ -3716,11 +3726,53 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadTurnDetail(turn: Int) = conversation.loadTurnDetail(turn)
 
+    /** The complete identity a draft belongs to; no session id is treated as global. */
+    private fun composerScope(): ComposerScope? {
+        val current = _state.value
+        val host = current.host ?: return null
+        val sessionId = current.selectedSessionId ?: return null
+        val accountId = current.account.session?.profile?.id
+        val serverId = when {
+            current.localAgentActive -> "local"
+            current.isSelfHosted -> current.serverSelection.scope(null)
+            accountId != null -> current.serverSelection.scope(accountId)
+            else -> return null
+        }
+        return ComposerScope(
+            serverId = serverId,
+            accountId = accountId ?: if (current.localAgentActive) "local" else "selfhost",
+            hostId = host.storageKey,
+            sessionId = sessionId,
+        )
+    }
+
 
     fun sendPrompt(text: String) {
         hostTools.cancelEnhancement()
         prompts.send(text, steer = shouldSteer())
     }
+
+    /** Submit the open field, keeping text on the phone while a turn is running. */
+    fun submitComposer(running: Boolean) {
+        hostTools.cancelEnhancement()
+        composerInput.submit(
+            running = running,
+            steerByDefault = _state.value.steerByDefault,
+            hasAttachments = _state.value.attachments.any { it.readyId != null },
+        )
+    }
+
+    /** Send the one held prompt now. A running turn receives it as steer. */
+    fun sendPendingComposer(running: Boolean) {
+        hostTools.cancelEnhancement()
+        composerInput.sendPending(running)
+    }
+
+    fun returnPendingComposer() = composerInput.returnPending()
+
+    fun deletePendingComposer() = composerInput.deletePending()
+
+    fun dismissComposerNotice() = composerInput.dismissNotice()
 
     /** Whether this submission should guide the running turn instead of queueing. */
     private fun shouldSteer(): Boolean =
@@ -3809,6 +3861,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         readOnce = { conversation.readOnce() },
         clearAttachments = { attachments.clear() },
         hideCard = { liveTurn.hide() },
+    )
+
+    private val composerInput = ComposerInputCoordinator(
+        store = store,
+        drafts = composerDrafts,
+        send = { text, steer, onResult -> prompts.send(text, steer, onResult) },
     )
 
     fun cancelTurn() = prompts.cancelTurn()
@@ -4008,8 +4066,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun enhancePrompt(draft: String, intent: HostPromptEnhanceIntent) =
         hostTools.enhancePrompt(draft, intent)
 
-    /** Cancel a host rewrite as soon as the operator changes the draft. */
-    fun onComposerDraftChanged(draft: String) = hostTools.onDraftChanged(draft)
+    /**
+     * Persist the field and cancel an answer computed for its previous text.
+     *
+     * Selection is explicit so dictation can replace the caret range and the field
+     * can restore the cursor after a conversation switch.
+     */
+    fun onComposerDraftChanged(
+        draft: String,
+        selectionStart: Int = draft.length,
+        selectionEnd: Int = selectionStart,
+    ) {
+        composerInput.setDraft(draft, selectionStart, selectionEnd)
+        hostTools.onDraftChanged(draft)
+    }
+
+    /** Edit a message back into the field, place the caret at the end and focus it. */
+    fun replaceComposerDraft(draft: String) {
+        composerInput.replace(draft)
+        hostTools.onDraftChanged(draft)
+    }
+
+    /** Apply one range edit from dictation or a validated local rewrite. */
+    fun applyComposerEdit(edit: ComposerEdit, focus: Boolean = true): Boolean {
+        val applied = composerInput.apply(edit, focus)
+        if (applied) hostTools.onDraftChanged(_state.value.composer.draft)
+        return applied
+    }
 
     /** Cancel the current host rewrite without touching the draft. */
     fun cancelHostPromptEnhancement() = hostTools.cancelEnhancement()

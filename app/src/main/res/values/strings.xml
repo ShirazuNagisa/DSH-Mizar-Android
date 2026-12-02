@@ -251,6 +251,19 @@
 
     <!-- The composer -->
     <string name="composer_hint">Ask your agent…</string>
+    <string name="composer_pending_send">Send now</string>
+    <string name="composer_pending_return">Put back in the field</string>
+    <string name="composer_pending_delete">Delete held prompt</string>
+    <string name="composer_send_failed_kept">The prompt was not sent. Your draft is still here.</string>
+    <string name="composer_pending_send_failed">The held prompt was not sent and is still waiting here.</string>
+    <string name="composer_dictation_hold">Hold to dictate</string>
+    <string name="composer_dictation_permission">Allow microphone access, then hold the field again to dictate.</string>
+    <string name="composer_dictation_unavailable">On-device dictation is not available. The keyboard is still ready.</string>
+    <string name="composer_dictation_language">On-device dictation does not support this language. The keyboard is still ready.</string>
+    <string name="composer_dictation_empty">Nothing was heard. Your draft is unchanged.</string>
+    <string name="composer_dictation_failed">Dictation stopped. Your draft is unchanged.</string>
+    <string name="composer_enhancement_unavailable">On-device rewriting is not available. Choose the computer model if it is connected.</string>
+    <string name="composer_enhancement_failed_kept">The rewrite failed. Your draft is unchanged.</string>
     <string name="send">Send</string>
     <string name="stop">Stop</string>
     <string name="model">Model</string>
