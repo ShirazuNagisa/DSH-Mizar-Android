@@ -108,6 +108,7 @@ internal class SendCoordinator(
             // A fresh key per submission: reusing one would make a second identical
             // message look like a retry of the first and be dropped by the host.
             val requestId = UUID.randomUUID().toString()
+            var accepted = false
             try {
                 val result = try {
                     socket.prompt(
@@ -137,6 +138,7 @@ internal class SendCoordinator(
                     onResult(false)
                     return@launch
                 }
+                accepted = true
                 // The host owns the bytes once the prompt is accepted; the staging
                 // files have done their job and any retry would be a new prompt.
                 clearAttachments()
@@ -145,7 +147,10 @@ internal class SendCoordinator(
                 reload()
             } catch (error: Throwable) {
                 store.update { it.copy(problem = describe(error)) }
-                onResult(false)
+                // A read after acceptance is a refresh failure, not a send failure.
+                // Reporting false here would tell the composer to restore text the
+                // host already owns and encourage a duplicate submission.
+                if (!accepted) onResult(false)
             }
         }
     }
