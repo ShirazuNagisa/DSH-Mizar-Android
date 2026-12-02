@@ -141,6 +141,14 @@
     <string name="localagent_models_invalid_address">请输入 HTTP 或 HTTPS 地址。</string>
     <string name="localagent_models_missing_key">请输入 API 密钥，或继续使用已保存的密钥。</string>
     <string name="localagent_models_missing_model">请先测试连接或输入模型 ID。</string>
+    <string name="localagent_workspace_create_menu">新建本地工作区</string>
+    <string name="localagent_workspace_title">新建本地工作区</string>
+    <string name="localagent_workspace_note">在本地 Agent 沙箱中新建文件夹。新会话会以该文件夹为工作目录。</string>
+    <string name="localagent_workspace_name">工作区名称</string>
+    <string name="localagent_workspace_create">创建</string>
+    <string name="localagent_workspace_empty">请输入工作区名称。</string>
+    <string name="localagent_workspace_too_long">名称不能超过 64 个字符。</string>
+    <string name="localagent_workspace_invalid">名称不能包含斜杠、控制字符，也不能以点开头。</string>
     <string name="show_more">再显示 %1$d 个</string>
     <string name="dismiss">知道了</string>
     <string name="choose_mac">换一台电脑</string>
