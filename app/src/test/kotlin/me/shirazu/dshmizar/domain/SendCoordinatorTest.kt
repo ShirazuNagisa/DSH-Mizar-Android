@@ -319,6 +319,20 @@ class SendCoordinatorTest {
     }
 
     @Test
+    fun `a refresh failure after acceptance is not reported as a send failure`() = runBlocking {
+        val f = Fixture()
+        f.onRead = { throw IllegalStateException("refresh failed") }
+        val results = mutableListOf<Boolean>()
+
+        f.coordinator.send("hello", onResult = results::add)
+        f.settle()
+
+        assertEquals(listOf(true), results)
+        assertEquals("described:refresh failed", f.ui.problem)
+        assertEquals(1, f.clears)
+    }
+
+    @Test
     fun `sending without a connection does nothing`() {
         val f = Fixture(connected = false)
 
