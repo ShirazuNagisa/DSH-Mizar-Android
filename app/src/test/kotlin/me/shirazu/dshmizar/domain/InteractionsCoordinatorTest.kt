@@ -13,6 +13,7 @@ import me.shirazu.mizar.kit.AcceptanceResult
 import me.shirazu.mizar.kit.ApprovalOutcome
 import me.shirazu.mizar.kit.PendingApproval
 import me.shirazu.mizar.kit.PendingInteractions
+import me.shirazu.mizar.kit.PendingQuestion
 import me.shirazu.mizar.kit.QuestionAnswer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -142,6 +143,47 @@ class InteractionsCoordinatorTest {
         assertEquals(JsonPrimitive("r1"), payload["requestId"])
         assertEquals(JsonPrimitive("allowed-once"), payload["outcome"])
         assertEquals(PendingInteractions(), f.state.value.pending)
+    }
+
+    @Test
+    fun `a manual rejection sends rejected and clears the card`() {
+        val f = Fixture()
+        f.server.pendingAnswer = batch
+
+        runBlocking { f.coordinator.refreshNow() }
+        f.server.pendingAnswer = PendingInteractions()
+        f.coordinator.answerApproval("r1", ApprovalOutcome.REJECTED)
+
+        assertEquals(listOf("pending", "approval.answer", "pending"), f.server.calls)
+        val payload = f.server.approvalPayload ?: error("no payload")
+        assertEquals(JsonPrimitive("r1"), payload["requestId"])
+        assertEquals(JsonPrimitive("rejected"), payload["outcome"])
+        assertEquals(PendingInteractions(), f.state.value.pending)
+    }
+
+    @Test
+    fun `pending cards keep the kernel session that asked`() {
+        val f = Fixture()
+        f.server.pendingAnswer = PendingInteractions(
+            approvals = listOf(
+                PendingApproval(
+                    requestId = "approval-1",
+                    sessionId = "local-session-a",
+                    toolName = "write_file",
+                ),
+            ),
+            questions = listOf(
+                PendingQuestion(
+                    callId = "question-1",
+                    sessionId = "local-session-b",
+                ),
+            ),
+        )
+
+        runBlocking { f.coordinator.refreshNow() }
+
+        assertEquals("local-session-a", f.state.value.pending?.approvals?.single()?.sessionId)
+        assertEquals("local-session-b", f.state.value.pending?.questions?.single()?.sessionId)
     }
 
     @Test

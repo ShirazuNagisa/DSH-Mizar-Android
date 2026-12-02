@@ -442,6 +442,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         LiveTurnCommands.install(null)
         LiveTurn.hide(getApplication())
+        monitor.stopConnectionWatch()
+        stopWatchers()
+        localAgent.close()
         super.onCleared()
     }
 
@@ -1337,7 +1340,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // an ordinary dial, and the product promise is foreground-only. A reconnect
         // that slipped through here would also silently swap the screen back to the
         // computer the operator just left.
-        if (_state.value.localAgentActive) return
+        if (_state.value.localAgentActive) {
+            onLocalKernelLost(reason)
+            return
+        }
         reconnect.begin(host, reason)
     }
 
@@ -2086,8 +2092,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         me.shirazu.dshmizar.localagent.LocalAgentHost(getApplication(), appVersion, deviceModel)
     }
 
-    private var localInteractions: Job? = null
-
     /** Open a short-lived settings connection to the local model configuration. */
     fun newLocalModelSettingsSession(): me.shirazu.dshmizar.localagent.LocalModelSettingsSession =
         me.shirazu.dshmizar.localagent.LocalModelSettingsSession(localAgent)
@@ -2172,17 +2176,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     welcome,
                     warm = false,
                 )
-                localInteractions?.cancel()
-                localInteractions = me.shirazu.dshmizar.localagent.LocalInteractions.launch(
-                    viewModelScope,
-                    socket,
-                    me.shirazu.dshmizar.localagent.LocalInteractionPolicy.AUTO_DENY,
-                )
                 // A reconnect that was arming while the kernel booted would dial the
                 // old computer a moment from now; stop it once the local socket owns
                 // the screen.
                 reconnect.cancel()
                 _state.update { it.copy(localAgentActive = true) }
+                refreshInteractionsNow()
                 note("local agent connected")
             } catch (error: Throwable) {
                 socket.disconnect()
@@ -2203,20 +2202,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Leave the phone's kernel and go back to the computer this phone is paired with. */
     fun leaveLocalAgent() {
         if (!_state.value.localAgentActive) return
-        localInteractions?.cancel()
-        localInteractions = null
-        localAgent.close()
         reconnect.cancel()
         val host = _state.value.host
             ?.takeIf { it.deviceToken != me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN }
             ?: _state.value.hosts.lastOrNull()
         viewModelScope.launch {
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
+            closeLocalAgentConnection()
+            withContext(Dispatchers.IO) { localAgent.close() }
             _state.update {
                 it.copy(
-                    localAgentActive = false,
                     selectedSessionId = null,
                     sessions = emptyList(),
                     groups = emptyList(),
@@ -2237,10 +2231,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Forget what the on-device kernel stored, then report the new size. */
     fun clearLocalAgentData(onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            runCatching { localAgent.clearData() }
-            val status = runCatching { localAgent.status() }.getOrNull()
+            if (_state.value.localAgentActive) closeLocalAgentConnection()
+            val status = runCatching {
+                withContext(Dispatchers.IO) {
+                    localAgent.clearData()
+                    localAgent.status().also { localAgent.close() }
+                }
+            }.getOrNull()
             _state.update { it.copy(localAgentStatus = status) }
             withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
+    /**
+     * Stop everything that can answer for a local kernel before its engine goes
+     * away. The pending set belongs to that socket, so it is cleared here rather
+     * than left as an answerable card whose request no longer exists.
+     */
+    private suspend fun closeLocalAgentConnection() {
+        monitor.stopConnectionWatch()
+        stopWatchers()
+        streamJob?.cancel()
+        streamJob = null
+        streamSession = null
+        lastStreamFrameAtMillis = null
+        stream.beginTurn(null)
+        liveTurn.hide()
+        val socket = ownership.release()
+        runCatching { socket?.disconnect() }
+        _state.update {
+            it.copy(
+                localAgentActive = false,
+                pending = null,
+                reconnecting = false,
+                disconnectReason = null,
+            )
+        }
+    }
+
+    private fun onLocalKernelLost(reason: String) {
+        if (!_state.value.localAgentActive) return
+        viewModelScope.launch {
+            closeLocalAgentConnection()
+            withContext(Dispatchers.IO) { localAgent.close() }
+            _state.update {
+                it.copy(
+                    phase = Phase.FAILED,
+                    problem = reason,
+                    pending = null,
+                    liveTurn = null,
+                    localAgentStatus = me.shirazu.dshmizar.localagent.LocalAgentStatus(
+                        available = false,
+                        bootError = reason,
+                    ),
+                )
+            }
         }
     }
 
