@@ -121,6 +121,7 @@ import me.shirazu.dshmizar.domain.toUi
 import me.shirazu.dshmizar.ui.conversation.ConversationImageBridge
 import me.shirazu.dshmizar.ui.conversation.ConversationImagePresenter
 import me.shirazu.dshmizar.ui.conversation.PictureFacts
+import me.shirazu.dshmizar.ui.conversation.ComposerDictation
 import me.shirazu.dshmizar.ui.settings.SettingsFileCache
 import me.shirazu.dshmizar.ui.settings.SettingsTopic
 import me.shirazu.dshmizar.domain.AnnouncementAction
@@ -606,6 +607,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        dictation.close()
         LiveTurnCommands.install(null)
         LiveTurn.hide(getApplication())
         monitor.stopConnectionWatch()
@@ -3774,6 +3776,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissComposerNotice() = composerInput.dismissNotice()
 
+    fun composerDictationSupported(): Boolean =
+        ComposerDictation.isSupported(getApplication())
+
+    fun showComposerNotice(notice: ComposerNotice) = composerInput.showNotice(notice)
+
+    fun beginComposerDictation() {
+        val composer = _state.value.composer
+        dictation.begin(composer.selectionStart, composer.selectionEnd)
+    }
+
+    fun endComposerDictation() = dictation.finish()
+
     /** Whether this submission should guide the running turn instead of queueing. */
     private fun shouldSteer(): Boolean =
         _state.value.steerByDefault && _state.value.turns.lastOrNull()?.isRunning == true
@@ -3867,6 +3881,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         store = store,
         drafts = composerDrafts,
         send = { text, steer, onResult -> prompts.send(text, steer, onResult) },
+    )
+
+    private val dictation = ComposerDictation(
+        context = getApplication(),
+        onPhase = composerInput::setDictationPhase,
+        onEdit = { edit -> applyComposerEdit(edit) },
+        onNotice = composerInput::showNotice,
     )
 
     fun cancelTurn() = prompts.cancelTurn()
