@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.FilePreviewUiState
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
-import me.shirazu.dshmizar.ui.conversation.FilePreviewPane
+import me.shirazu.dshmizar.ui.conversation.SessionInfoPane
 import me.shirazu.dshmizar.ui.conversation.SubagentList
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.SegmentedControl
@@ -26,12 +26,12 @@ import me.shirazu.dshmizar.ui.design.SegmentedControl
 /**
  * The three pages of the right-hand plane.
  *
- * Turns, the subagents a session spawned, and the file a turn handed over. iOS keeps
- * the same three in its drawer (`SessionSidePlane`), and so does the wide layout --
- * this is that switcher, shared, so a phone and a tablet cannot drift into two
+ * Turns, the subagents a session spawned, and the selected session's own facts. iOS
+ * keeps the same three in its drawer (`SessionSidePlane`), and so does the wide
+ * layout. This switcher is shared, so a phone and a tablet cannot drift into two
  * different side panels.
  */
-enum class SidePage { TURNS, SUBAGENTS, PREVIEW }
+enum class SidePage { TURNS, SUBAGENTS, SESSION_INFO }
 
 /**
  * The right-hand plane: one switcher, three pages.
@@ -39,7 +39,8 @@ enum class SidePage { TURNS, SUBAGENTS, PREVIEW }
  * @param page - which page is showing.
  * @param onPage - called when the operator picks another.
  * @param state - everything the pages read.
- * @param preview - the file the third page is showing, if any.
+ * @param preview - retained for the shell's shared call site. File previews now open
+ *   in their own modal sheet and do not occupy a side-plane page.
  * @param now - the clock the turn index measures durations against.
  * @param onScreen - which turns the conversation is currently showing.
  * @param onPick - called when a turn is picked from the index.
@@ -70,7 +71,7 @@ fun SidePlane(
             options = listOf(
                 stringResource(R.string.side_page_turns),
                 stringResource(R.string.side_page_subagents),
-                stringResource(R.string.side_page_preview),
+                stringResource(R.string.side_page_session_info),
             ),
             selected = page.ordinal,
             onSelect = { onPage(SidePage.entries[it]) },
@@ -99,7 +100,7 @@ fun SidePlane(
                 }
             }
 
-            SidePage.PREVIEW -> FilePreviewPane(preview)
+            SidePage.SESSION_INFO -> SessionInfoPane(state)
         }
     }
 }
