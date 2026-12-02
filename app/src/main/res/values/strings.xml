@@ -264,6 +264,14 @@
     <string name="composer_dictation_failed">Dictation stopped. Your draft is unchanged.</string>
     <string name="composer_enhancement_unavailable">On-device rewriting is not available. Choose the computer model if it is connected.</string>
     <string name="composer_enhancement_failed_kept">The rewrite failed. Your draft is unchanged.</string>
+    <string name="composer_enhancement">Improve prompt</string>
+    <string name="composer_enhancement_on_device">On this device</string>
+    <string name="composer_enhancement_computer">On the computer</string>
+    <string name="composer_enhancement_checking">Checking the on-device model…</string>
+    <string name="composer_enhancement_download">Download on-device model</string>
+    <string name="composer_enhancement_download_note">You choose when to download it.</string>
+    <string name="composer_enhancement_downloading">Downloading the on-device model…</string>
+    <string name="composer_enhancement_on_device_unavailable">Gemini Nano is not available on this device right now.</string>
     <string name="send">Send</string>
     <string name="stop">Stop</string>
     <string name="model">Model</string>

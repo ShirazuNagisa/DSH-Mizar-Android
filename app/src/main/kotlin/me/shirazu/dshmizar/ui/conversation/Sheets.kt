@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.HostEnhancementUiState
+import me.shirazu.dshmizar.ComposerEnhancementSource
+import me.shirazu.dshmizar.LocalEnhancementAvailability
 import me.shirazu.dshmizar.domain.HostEnhancementIssue
 import me.shirazu.dshmizar.domain.HostFeatureSupport
 import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
@@ -456,15 +458,80 @@ internal fun CommandContent(
     }
 }
 
-/** The explicit host-model rewrite entry and its three intents. */
+/**
+ * Two rewrite routes, each selected explicitly.
+ *
+ * The on-device route is offered only after AICore reports the model is present.
+ * The host route remains available independently, so a device without Gemini Nano
+ * can still use the paired computer's selected model.
+ */
 @Composable
-internal fun HostEnhancementContent(
-    state: HostEnhancementUiState,
+internal fun ComposerEnhancementContent(
+    localAvailability: LocalEnhancementAvailability,
+    hostState: HostEnhancementUiState,
+    hostConnected: Boolean,
     modelLabel: String?,
-    onChoose: (HostPromptEnhanceIntent) -> Unit,
+    onChoose: (ComposerEnhancementSource, HostPromptEnhanceIntent) -> Unit,
+    onDownloadLocal: () -> Unit,
 ) {
-    val issue = state.issue
-    if (state.unsupported || issue == HostEnhancementIssue.UNSUPPORTED) {
+    PopoverSection(stringResource(R.string.composer_enhancement_on_device))
+    when (localAvailability) {
+        LocalEnhancementAvailability.CHECKING -> {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    stringResource(R.string.composer_enhancement_checking),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        LocalEnhancementAvailability.AVAILABLE -> {
+            for (intent in HostPromptEnhanceIntent.entries) {
+                PopoverRow(
+                    title = stringResource(intent.labelRes()),
+                    subtitle = stringResource(R.string.composer_enhancement_on_device),
+                    onClick = { onChoose(ComposerEnhancementSource.ON_DEVICE, intent) },
+                )
+            }
+        }
+
+        LocalEnhancementAvailability.DOWNLOADABLE -> {
+            PopoverRow(
+                title = stringResource(R.string.composer_enhancement_download),
+                subtitle = stringResource(R.string.composer_enhancement_download_note),
+                onClick = onDownloadLocal,
+            )
+        }
+
+        LocalEnhancementAvailability.DOWNLOADING -> {
+            Text(
+                stringResource(R.string.composer_enhancement_downloading),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+
+        LocalEnhancementAvailability.UNKNOWN,
+        LocalEnhancementAvailability.UNAVAILABLE,
+        -> Text(
+            stringResource(R.string.composer_enhancement_on_device_unavailable),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+
+    if (!hostConnected) return
+    PopoverSection(stringResource(R.string.composer_enhancement_computer))
+    val issue = hostState.issue
+    if (hostState.unsupported || issue == HostEnhancementIssue.UNSUPPORTED) {
         Text(
             stringResource(R.string.host_rewrite_unsupported),
             style = MaterialTheme.typography.bodySmall,
@@ -507,16 +574,17 @@ internal fun HostEnhancementContent(
     PopoverSection(stringResource(R.string.host_rewrite_model, modelLabel))
     for (intent in HostPromptEnhanceIntent.entries) {
         PopoverRow(
-            title = stringResource(
-                when (intent) {
-                    HostPromptEnhanceIntent.MORE_DETAIL -> R.string.host_rewrite_more_detail
-                    HostPromptEnhanceIntent.BULLET_POINTS -> R.string.host_rewrite_bullets
-                    HostPromptEnhanceIntent.FORMAL -> R.string.host_rewrite_formal
-                },
-            ),
-            onClick = { onChoose(intent) },
+            title = stringResource(intent.labelRes()),
+            subtitle = stringResource(R.string.composer_enhancement_computer),
+            onClick = { onChoose(ComposerEnhancementSource.HOST, intent) },
         )
     }
+}
+
+private fun HostPromptEnhanceIntent.labelRes(): Int = when (this) {
+    HostPromptEnhanceIntent.MORE_DETAIL -> R.string.host_rewrite_more_detail
+    HostPromptEnhanceIntent.BULLET_POINTS -> R.string.host_rewrite_bullets
+    HostPromptEnhanceIntent.FORMAL -> R.string.host_rewrite_formal
 }
 
 /**

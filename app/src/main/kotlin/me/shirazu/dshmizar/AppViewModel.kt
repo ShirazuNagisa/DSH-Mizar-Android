@@ -55,6 +55,7 @@ import me.shirazu.dshmizar.domain.LinkOwnership
 import me.shirazu.dshmizar.domain.LiveTurnCoordinator
 import me.shirazu.dshmizar.domain.FlowStateStore
 import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
+import me.shirazu.dshmizar.domain.HostPromptEnhancement
 import me.shirazu.dshmizar.domain.HostToolsCoordinator
 import me.shirazu.dshmizar.domain.SettingsCoordinator
 import me.shirazu.dshmizar.domain.StashCoordinator
@@ -122,6 +123,8 @@ import me.shirazu.dshmizar.ui.conversation.ConversationImageBridge
 import me.shirazu.dshmizar.ui.conversation.ConversationImagePresenter
 import me.shirazu.dshmizar.ui.conversation.PictureFacts
 import me.shirazu.dshmizar.ui.conversation.ComposerDictation
+import me.shirazu.dshmizar.ui.conversation.ComposerLocalModel
+import me.shirazu.dshmizar.ui.conversation.MlKitComposerLocalModel
 import me.shirazu.dshmizar.ui.settings.SettingsFileCache
 import me.shirazu.dshmizar.ui.settings.SettingsTopic
 import me.shirazu.dshmizar.domain.AnnouncementAction
@@ -608,6 +611,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         dictation.close()
+        localEnhancementModel.close()
         LiveTurnCommands.install(null)
         LiveTurn.hide(getApplication())
         monitor.stopConnectionWatch()
@@ -625,6 +629,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val ownership = LinkOwnership()
     /** Bumped per settings request, so a late answer cannot overwrite a newer one. */
     private var settingsRevision = 0L
+    private var localEnhancementJob: Job? = null
+    private var localEnhancementRevision = 0L
+    private var localEnhancementProbeJob: Job? = null
+    private var localEnhancementProbeRevision = 0L
     /** Last presence we reported, re-asserted after a reconnect. */
     // False until an activity says otherwise: a process restarted in the background by
     // the foreground service is *not* being watched, and defaulting to true made the app
@@ -3890,6 +3898,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onNotice = composerInput::showNotice,
     )
 
+    private val localEnhancementModel: ComposerLocalModel = MlKitComposerLocalModel()
+
     fun cancelTurn() = prompts.cancelTurn()
 
     /** Cancel one session's turn, from the screen or from the live update's stop button. */
@@ -4083,9 +4093,144 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         skillStore = skillCache,
     )
 
-    /** Ask the explicit model already chosen for this session to rewrite a draft. */
-    fun enhancePrompt(draft: String, intent: HostPromptEnhanceIntent) =
-        hostTools.enhancePrompt(draft, intent)
+    /** Probe the actual AICore feature state without treating an unknown as support. */
+    fun probeComposerEnhancement() {
+        val scope = composerScope() ?: return
+        if (_state.value.composer.scope != scope) return
+        val revision = ++localEnhancementProbeRevision
+        localEnhancementProbeJob?.cancel()
+        _state.update {
+            it.copy(
+                composer = it.composer.copy(
+                    localEnhancementAvailability = LocalEnhancementAvailability.CHECKING,
+                ),
+            )
+        }
+        localEnhancementProbeJob = viewModelScope.launch {
+            val status = localEnhancementModel.status()
+            if (revision == localEnhancementProbeRevision) {
+                composerInput.localEnhancementStatus(scope, status)
+            }
+        }
+    }
+
+    /** Download the model only after the operator asks. */
+    fun downloadComposerEnhancement() {
+        val scope = composerScope() ?: return
+        if (_state.value.composer.localEnhancementAvailability !=
+            LocalEnhancementAvailability.DOWNLOADABLE
+        ) {
+            return
+        }
+        composerInput.localEnhancementStatus(scope, LocalEnhancementAvailability.DOWNLOADING)
+        viewModelScope.launch {
+            val completed = localEnhancementModel.download()
+            val status = if (completed) localEnhancementModel.status()
+            else LocalEnhancementAvailability.DOWNLOADABLE
+            composerInput.localEnhancementStatus(scope, status)
+        }
+    }
+
+    /** Run one rewrite through the source the operator chose. */
+    fun enhancePrompt(
+        draft: String,
+        intent: HostPromptEnhanceIntent,
+        source: ComposerEnhancementSource,
+    ) {
+        if (source == ComposerEnhancementSource.HOST) {
+            hostTools.enhancePrompt(draft, intent)
+            return
+        }
+        enhanceOnDevice(draft, intent)
+    }
+
+    private fun enhanceOnDevice(draft: String, intent: HostPromptEnhanceIntent) {
+        val current = _state.value
+        val scope = current.composer.scope ?: return
+        if (draft.isBlank() ||
+            current.composer.localEnhancementAvailability != LocalEnhancementAvailability.AVAILABLE
+        ) {
+            composerInput.showNotice(ComposerNotice.ENHANCEMENT_UNAVAILABLE)
+            return
+        }
+        val revision = ++localEnhancementRevision
+        localEnhancementJob?.cancel()
+        _state.update {
+            if (it.composer.scope != scope || it.composer.draft != draft) return@update it
+            it.copy(
+                composer = it.composer.copy(
+                    enhancementPhase = ComposerEnhancementPhase.RUNNING,
+                    enhancementSource = ComposerEnhancementSource.ON_DEVICE,
+                    notice = null,
+                ),
+            )
+        }
+        localEnhancementJob = viewModelScope.launch {
+            try {
+                val answer = localEnhancementModel.rewrite(draft, intent)
+                val validation = HostPromptEnhancement.validate(draft, answer)
+                val stillCurrent = checkLocalEnhancement(scope, revision, draft)
+                if (!stillCurrent) return@launch
+                when (validation) {
+                    HostPromptEnhancement.Validation.OK -> {
+                        composerInput.apply(
+                            ComposerEdit(0, draft.length, answer.trim()),
+                            focus = true,
+                        )
+                    }
+
+                    HostPromptEnhancement.Validation.UNCHANGED -> Unit
+                    else -> composerInput.showNotice(ComposerNotice.ENHANCEMENT_FAILED_KEPT)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                if (checkLocalEnhancement(scope, revision, draft)) {
+                    composerInput.showNotice(ComposerNotice.ENHANCEMENT_FAILED_KEPT)
+                }
+            } finally {
+                _state.update {
+                    if (it.composer.scope != scope ||
+                        it.composer.enhancementSource != ComposerEnhancementSource.ON_DEVICE
+                    ) {
+                        return@update it
+                    }
+                    it.copy(
+                        composer = it.composer.copy(
+                            enhancementPhase = ComposerEnhancementPhase.IDLE,
+                            enhancementSource = null,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun checkLocalEnhancement(
+        scope: ComposerScope,
+        revision: Long,
+        draft: String,
+    ): Boolean {
+        val current = _state.value.composer
+        return revision == localEnhancementRevision &&
+            current.scope == scope &&
+            current.draft == draft
+    }
+
+    private fun cancelLocalEnhancement() {
+        ++localEnhancementRevision
+        localEnhancementJob?.cancel()
+        localEnhancementJob = null
+        _state.update {
+            if (it.composer.enhancementSource != ComposerEnhancementSource.ON_DEVICE) return@update it
+            it.copy(
+                composer = it.composer.copy(
+                    enhancementPhase = ComposerEnhancementPhase.IDLE,
+                    enhancementSource = null,
+                ),
+            )
+        }
+    }
 
     /**
      * Persist the field and cancel an answer computed for its previous text.
@@ -4098,25 +4243,32 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         selectionStart: Int = draft.length,
         selectionEnd: Int = selectionStart,
     ) {
+        val previous = _state.value.composer.draft
         composerInput.setDraft(draft, selectionStart, selectionEnd)
+        if (previous != draft) cancelLocalEnhancement()
         hostTools.onDraftChanged(draft)
     }
 
     /** Edit a message back into the field, place the caret at the end and focus it. */
     fun replaceComposerDraft(draft: String) {
+        cancelLocalEnhancement()
         composerInput.replace(draft)
         hostTools.onDraftChanged(draft)
     }
 
     /** Apply one range edit from dictation or a validated local rewrite. */
     fun applyComposerEdit(edit: ComposerEdit, focus: Boolean = true): Boolean {
+        cancelLocalEnhancement()
         val applied = composerInput.apply(edit, focus)
         if (applied) hostTools.onDraftChanged(_state.value.composer.draft)
         return applied
     }
 
-    /** Cancel the current host rewrite without touching the draft. */
-    fun cancelHostPromptEnhancement() = hostTools.cancelEnhancement()
+    /** Stop either rewrite route without touching the field. */
+    fun cancelComposerEnhancement() {
+        cancelLocalEnhancement()
+        hostTools.cancelEnhancement()
+    }
 
     /** Clear a suggestion after the field has accepted it. */
     fun consumeHostPromptSuggestion() = hostTools.consumeSuggestion()

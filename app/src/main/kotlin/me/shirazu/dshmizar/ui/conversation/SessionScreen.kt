@@ -213,6 +213,9 @@ fun SessionScreen(
     LaunchedEffect(state.selectedSessionId) {
         if (state.selectedSessionId != null) model.loadCatalogs()
     }
+    LaunchedEffect(state.composer.scope) {
+        if (state.composer.scope != null) model.probeComposerEnhancement()
+    }
 
     LaunchedEffect(state.selectedSessionId) {
         val preview = model.state.value.filePreview
@@ -606,8 +609,11 @@ fun SessionScreen(
                     onPickPhoto = { photoPicker.launch("image/*") },
                     onPickFile = { filePicker.launch("*/*") },
                     onChooseModel = { selection -> model.setModel(selection) },
-                    onEnhancePrompt = { intent -> model.enhancePrompt(state.composer.draft, intent) },
-                    onCancelEnhancement = { model.cancelHostPromptEnhancement() },
+                    onEnhancePrompt = { source, intent ->
+                        model.enhancePrompt(state.composer.draft, intent, source)
+                    },
+                    onCancelEnhancement = { model.cancelComposerEnhancement() },
+                    onDownloadLocalEnhancement = { model.downloadComposerEnhancement() },
                     onPendingSend = { model.sendPendingComposer(running) },
                     onPendingReturn = { model.returnPendingComposer() },
                     onPendingDelete = { model.deletePendingComposer() },
