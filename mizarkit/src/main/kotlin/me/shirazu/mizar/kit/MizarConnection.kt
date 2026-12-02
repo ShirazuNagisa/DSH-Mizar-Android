@@ -446,6 +446,72 @@ class MizarConnection(
             },
         )
 
+    /** `session.goalPlan` — a session's goal and plan, or `null` on an older host. */
+    suspend fun goalPlan(sessionId: String): SessionGoalPlanFrame? =
+        optionalCall(
+            "session.goalPlan",
+            buildJsonObject { put("sessionId", sessionId) },
+        )
+
+    /** `session.workspaceGit` — the session directory's working-tree summary. */
+    suspend fun workspaceGit(sessionId: String): SessionWorkspaceGitResult? =
+        optionalCall(
+            "session.workspaceGit",
+            buildJsonObject { put("sessionId", sessionId) },
+        )
+
+    /**
+     * `skill.catalog` — skills new or changed since the phone's last scan.
+     *
+     * @returns the delta, or `null` when the host predates the method.
+     */
+    suspend fun skillCatalog(
+        known: List<AgentSkillFingerprint>,
+        maxSkills: Int? = null,
+    ): AgentSkillDelta? =
+        optionalCall(
+            "skill.catalog",
+            buildJsonObject {
+                put(
+                    "known",
+                    JsonArray(
+                        known.map { fingerprint ->
+                            buildJsonObject {
+                                put("id", fingerprint.id)
+                                put("fingerprint", fingerprint.fingerprint)
+                            }
+                        },
+                    ),
+                )
+                maxSkills?.let { put("maxSkills", jsonInt(it)) }
+            },
+        )
+
+    /**
+     * `session.enhancePrompt` — one stateless rewrite by the host's model.
+     *
+     * @returns the rewritten text, or `null` when the host predates the method.
+     */
+    suspend fun enhancePrompt(
+        sessionId: String,
+        provider: String,
+        model: String,
+        system: String,
+        draft: String,
+        maxTokens: Int = 1024,
+    ): String? =
+        optionalCall<SessionEnhancePromptResult>(
+            "session.enhancePrompt",
+            buildJsonObject {
+                put("sessionId", sessionId)
+                put("provider", provider)
+                put("model", model)
+                put("system", system)
+                put("draft", draft)
+                put("maxTokens", jsonInt(maxTokens))
+            },
+        )?.text
+
     /**
      * `file.read` — one slice of a delivered file.
      *
@@ -475,7 +541,7 @@ class MizarConnection(
      * The single place the "older host" rule lives, so every new method answers the
      * same way instead of each re-deciding whether it is allowed to throw.
      */
-    private suspend inline fun <reified T> optionalCall(
+    internal suspend inline fun <reified T> optionalCall(
         method: String,
         payload: JsonElement?,
     ): T? = try {
