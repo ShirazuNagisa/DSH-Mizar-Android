@@ -17,8 +17,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -288,7 +288,10 @@ private fun ProviderEditor(
             onClose = onBack,
             leading = {
                 IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = stringResource(R.string.localagent_models_back))
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.localagent_models_back),
+                    )
                 }
             },
         )
@@ -328,6 +331,10 @@ private fun ProviderEditor(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = {
+                        if (apiKey.isBlank() && !hasSavedKey) {
+                            message = context.getString(R.string.localagent_models_missing_key)
+                            return@OutlinedButton
+                        }
                         scope.launch {
                             testing = true
                             testSucceeded = false

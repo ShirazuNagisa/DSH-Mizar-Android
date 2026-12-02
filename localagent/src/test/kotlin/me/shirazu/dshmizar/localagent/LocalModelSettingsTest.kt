@@ -23,6 +23,7 @@ class LocalModelSettingsTest {
             LocalProviderDraft.makeID("OpenAI", "https://x.dev", setOf("custom-openai")),
         )
         assertNull(LocalProviderDraft.normalizedBaseURL("ftp://example.com"))
+        assertNull(LocalProviderDraft.normalizedBaseURL("https://user:password@example.com"))
     }
 
     @Test
