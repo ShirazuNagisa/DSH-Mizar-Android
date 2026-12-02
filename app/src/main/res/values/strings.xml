@@ -326,6 +326,17 @@
     <string name="redeem_close">Close</string>
     <string name="redeem_stacks">Codes add to whatever you already have, so two in a row stack.</string>
     <string name="file_preview_pdf_pages">Showing pages 1–%1$d of %2$d.</string>
+    <string name="file_preview_pdf_page">Page %1$d</string>
+    <string name="file_preview_pdf_page_failed">Page %1$d could not be rendered.</string>
+    <string name="file_preview_pdf_failed">This PDF could not be opened.</string>
+    <string name="file_preview_docx_failed">This DOCX file could not be read inside the app.</string>
+    <string name="file_preview_image_failed">This image could not be decoded.</string>
+    <string name="file_preview_share">Share</string>
+    <string name="file_preview_close">Close preview</string>
+    <string name="file_preview_retry">Retry</string>
+    <string name="file_preview_too_large">This file is larger than the bounded in-app preview budget.</string>
+    <string name="file_preview_cache_failed">The preview copy could not be prepared.</string>
+    <string name="file_preview_share_failed">The share copy could not be created, or no app can receive it.</string>
     <string name="file_preview_loading">Reading…</string>
     <string name="file_preview_failed">The file could not be read.</string>
     <string name="file_preview_unsupported">This phone cannot preview that kind of file (%1$s). It is on the computer.</string>

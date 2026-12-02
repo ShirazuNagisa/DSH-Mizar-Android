@@ -40,6 +40,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -53,6 +54,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -70,6 +73,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.shirazu.dshmizar.AppViewModel
+import me.shirazu.dshmizar.FilePreviewPolicy
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.stageAttachment
@@ -122,6 +126,7 @@ fun SessionScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val platformUriHandler = LocalUriHandler.current
     // The photo picker returns with no permission prompt; files go through the
     // document picker. Both stage into the app cache before the upload starts.
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -140,6 +145,20 @@ fun SessionScreen(
     val clipboard = LocalClipboardManager.current
     val copiedMessage = stringResource(R.string.copied)
     val draftMessage = stringResource(R.string.message_moved_to_draft)
+    val localFileUriHandler = remember(platformUriHandler, state.selectedSessionId) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                if (FilePreviewPolicy.isLocalFileLink(uri)) {
+                    val name = FilePreviewPolicy.fileName(uri)
+                    if (FilePreviewPolicy.isSupported(name)) {
+                        model.openFilePreview(FilePreviewPolicy.localPath(uri), name)
+                    }
+                } else {
+                    platformUriHandler.openUri(uri)
+                }
+            }
+        }
+    }
     // Whole-message copy. Selecting inside a bubble is for fragments and it is fiddly
     // with a thumb; "take the answer" is the common action and deserves one tap.
     val onCopy: (String) -> Unit = { text ->
@@ -167,6 +186,13 @@ fun SessionScreen(
     // that never loads at all. The model already skips a second fetch.
     LaunchedEffect(state.selectedSessionId) {
         if (state.selectedSessionId != null) model.loadCatalogs()
+    }
+
+    LaunchedEffect(state.selectedSessionId) {
+        val preview = model.state.value.filePreview
+        if (preview.open && preview.sessionId != state.selectedSessionId) {
+            model.closeFilePreview()
+        }
     }
 
     // One ticker for every running turn on screen, alive only while this is.
@@ -591,34 +617,39 @@ fun SessionScreen(
                     onRefresh = { model.refreshConversation() },
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    ProvideConversationImages(
-                        presenter = conversationImages,
-                        sessionId = state.selectedSessionId,
+                    CompositionLocalProvider(
+                        LocalUriHandler provides localFileUriHandler,
+                        LocalLocalFileLinksEnabled provides state.advancedFeaturesUnlocked,
                     ) {
-                        ConversationList(
-                            state = state,
-                            listState = list,
-                            now = now,
-                            onLoadOlder = { scope.launch { model.loadOlder() } },
-                            onCopy = onCopy,
-                            onEditPrompt = { prompt ->
-                                // Rewriting history is not part of this action. The
-                                // prompt goes back into the selected session's draft,
-                                // where the operator can revise it before sending.
-                                draft = prompt
-                                scope.launch { snackbar.showSnackbar(draftMessage) }
-                            },
-                            onRetry = { model.sendPrompt(it) },
-                            highlightTurn = highlightTurn,
-                            canLoadDetail = state.advancedFeaturesUnlocked,
-                            onLoadDetail = { model.loadTurnDetail(it) },
-                            canPreviewFiles = state.advancedFeaturesUnlocked,
-                            liveTurn = liveTurn,
-                            onForkTurn = { atSeq -> model.forkSession(atSeq) },
-                            onOpenFile = { path, name ->
-                                model.openFilePreview(path, name)
-                            },
-                        )
+                        ProvideConversationImages(
+                            presenter = conversationImages,
+                            sessionId = state.selectedSessionId,
+                        ) {
+                            ConversationList(
+                                state = state,
+                                listState = list,
+                                now = now,
+                                onLoadOlder = { scope.launch { model.loadOlder() } },
+                                onCopy = onCopy,
+                                onEditPrompt = { prompt ->
+                                    // Rewriting history is not part of this action. The
+                                    // prompt goes back into the selected session's draft,
+                                    // where the operator can revise it before sending.
+                                    draft = prompt
+                                    scope.launch { snackbar.showSnackbar(draftMessage) }
+                                },
+                                onRetry = { model.sendPrompt(it) },
+                                highlightTurn = highlightTurn,
+                                canLoadDetail = state.advancedFeaturesUnlocked,
+                                onLoadDetail = { model.loadTurnDetail(it) },
+                                canPreviewFiles = state.advancedFeaturesUnlocked,
+                                liveTurn = liveTurn,
+                                onForkTurn = { atSeq -> model.forkSession(atSeq) },
+                                onOpenFile = { path, name ->
+                                    model.openFilePreview(path, name)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -632,6 +663,22 @@ fun SessionScreen(
             overlaySize = overlaySize,
             overlayOrigin = overlayOrigin,
             onDone = { if (flight?.key == spec.key) flight = null },
+        )
+    }
+
+    val preview = state.filePreview
+    if (preview.open && preview.sessionId == state.selectedSessionId) {
+        FilePreviewSheet(
+            preview = preview,
+            onDismiss = model::closeFilePreview,
+            onRetry = model::retryFilePreview,
+            onShare = {
+                model.prepareFilePreviewShare { intent ->
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { model.reportFilePreviewShareFailure() }
+                }
+            },
+            onLoadPdfPage = model::loadPdfPage,
         )
     }
     }

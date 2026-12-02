@@ -1,9 +1,11 @@
 package me.shirazu.dshmizar
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -158,6 +160,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 /** Which screen the app is on, which is a property of the connection rather than of navigation. */
 enum class Phase { LAUNCHING, UNPAIRED, CONNECTING, READY, FAILED }
@@ -229,24 +232,43 @@ data class BalanceUiState(
  * is "cannot preview here", which is a state rather than an error -- the file
  * exists and the computer can open it, this phone just cannot draw it.
  */
+enum class FilePreviewFailure {
+    READ,
+    TOO_LARGE,
+    CACHE,
+    PDF,
+    DOCX,
+    SHARE,
+}
+
 data class FilePreviewUiState(
     val open: Boolean = false,
+    /** The request that owns every asynchronous preview update. */
+    val requestId: Long = 0,
+    val sessionId: String? = null,
+    val hostId: String? = null,
     val path: String = "",
     val name: String = "",
+    val kind: FilePreviewKind = FilePreviewKind.OTHER,
     val loading: Boolean = false,
     val text: String? = null,
-    val image: ByteArray? = null,
-    /** The first pages of a PDF, already rendered: the framework's renderer needs a file. */
-    val pages: List<android.graphics.Bitmap> = emptyList(),
-    /** How many pages the document has, so the screen can say what it left out. */
-    val pageCount: Int = 0,
+    val docxText: String? = null,
+    /** The bounded local source used by the sheet and by a one-off share copy. */
+    val sourceFile: File? = null,
+    /** PDF pages are rendered only when their lazy-list row approaches the viewport. */
+    val pdfPages: Map<Int, android.graphics.Bitmap> = emptyMap(),
+    val pdfLoadingPages: Set<Int> = emptySet(),
+    val pdfFailedPages: Set<Int> = emptySet(),
+    val pdfPageCount: Int = 0,
     /** The whole file's size, so a first page can say how much is missing. */
     val byteSize: Long = 0,
-    /** More than the first page exists and was not read. */
+    /** Text is shown from the first 256 KB while sharing still uses the full source. */
     val truncated: Boolean = false,
     /** The file is real, and not something this screen can draw. */
     val unsupported: Boolean = false,
-    val failed: Boolean = false,
+    val failure: FilePreviewFailure? = null,
+    val sharing: Boolean = false,
+    val shareFailure: Boolean = false,
 )
 
 /** A registration whose code has been asked for and not yet typed. */
@@ -717,150 +739,416 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Open one of the files a turn handed over.
      *
-     * The host reads the bytes; this screen decides how to draw them. One slice is
-     * asked for, because a preview is a look and not a download: text says when it
-     * is only the first 256 KB, and an image that does not fit says so instead of
-     * pretending to be blank.
+     * The source is read in protocol slices into one request-scoped cache file.
+     * Text and DOCX display bounded excerpts, images decode from the file, and PDF
+     * keeps only a small window of lazily rendered pages in memory. Every update is
+     * fenced by the request id and by the live socket that supplied the bytes.
      */
     fun openFilePreview(path: String, name: String) {
+        val requestId = ++filePreviewGeneration
+        val previous = _state.value.filePreview.sourceFile
+        val hostId = _state.value.host?.hostId
+        val sessionId = _state.value.selectedSessionId
+        val socket = ownership.current
+        val epoch = ownership.currentEpoch
+        val kind = FilePreviewPolicy.kindOf(name)
         _state.update {
-            it.copy(filePreview = FilePreviewUiState(open = true, path = path, name = name, loading = true))
+            it.copy(
+                filePreview = FilePreviewUiState(
+                    open = true,
+                    requestId = requestId,
+                    sessionId = sessionId,
+                    hostId = hostId,
+                    path = path,
+                    name = name,
+                    kind = kind,
+                    loading = true,
+                ),
+            )
         }
-        val kind = kindOf(name)
-        if (kind == FileKind.OTHER) {
-            _state.update { it.copy(filePreview = it.filePreview.copy(loading = false, unsupported = true)) }
+        if (socket == null || sessionId == null) {
+            _state.update {
+                if (it.filePreview.requestId != requestId) it
+                else it.copy(filePreview = it.filePreview.copy(loading = false, failure = FilePreviewFailure.READ))
+            }
             return
         }
         viewModelScope.launch {
-            val socket = ownership.current
-            val sessionId = _state.value.selectedSessionId
-            val slice = if (socket == null || sessionId == null) {
-                null
-            } else {
-                runCatching {
-                    socket.call<me.shirazu.mizar.kit.FileSlice>(
-                        "file.read",
-                        payload(
-                            "sessionId" to jsonString(sessionId),
-                            "path" to jsonString(path),
-                            "offset" to me.shirazu.mizar.kit.jsonInt(0),
-                            "length" to me.shirazu.mizar.kit.jsonInt(me.shirazu.mizar.kit.FileSlice.MAX_SLICE_BYTES),
-                        ),
-                    )
-                }.onFailure { note("file.read failed: ${it.message}") }.getOrNull()
+            withContext(Dispatchers.IO) {
+                previous?.parentFile?.deleteRecursively()
             }
-            if (slice == null) {
-                _state.update { it.copy(filePreview = it.filePreview.copy(loading = false, failed = true)) }
-                return@launch
-            }
-            val bytes = slice.bytes()
-            if (kind == FileKind.PDF) {
-                // A PDF is rendered, not shown: the framework's renderer reads a file
-                // descriptor, so the slice is written to the cache first. A document
-                // that did not fit in one slice is not rendered at all -- half a PDF
-                // is not a preview of it.
-                val rendered = if (slice.eof) withContext(Dispatchers.IO) { renderPdf(bytes) } else null
+            val source = runCatching {
+                downloadFilePreview(socket, epoch, sessionId, path, name, requestId)
+            }.onFailure { note("file.read failed: ${it.message}") }.getOrNull()
+            if (source == null) {
                 _state.update {
-                    it.copy(
-                        filePreview = it.filePreview.copy(
-                            loading = false,
-                            byteSize = slice.byteSize,
-                            unsupported = rendered == null,
-                            pages = rendered?.pages ?: emptyList(),
-                            pageCount = rendered?.pageCount ?: 0,
-                        ),
-                    )
+                    if (it.filePreview.requestId == requestId) {
+                        it.copy(
+                            filePreview = it.filePreview.copy(
+                                loading = false,
+                                failure = FilePreviewFailure.READ,
+                            ),
+                        )
+                    } else {
+                        it
+                    }
                 }
                 return@launch
             }
+            if (_state.value.filePreview.requestId != requestId) {
+                source.file.parentFile?.deleteRecursively()
+                return@launch
+            }
+            val failure = source.failure
+            if (failure != null) {
+                source.file.parentFile?.deleteRecursively()
+                _state.update {
+                    if (it.filePreview.requestId == requestId) {
+                        it.copy(filePreview = it.filePreview.copy(loading = false, failure = failure))
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+            val file = source.file
+            if (kind == FilePreviewKind.PDF) {
+                val count = withContext(Dispatchers.IO) { pdfPageCount(file) }
+                if (count == null) {
+                    file.parentFile?.deleteRecursively()
+                    _state.update {
+                        if (it.filePreview.requestId == requestId) {
+                            it.copy(
+                                filePreview = it.filePreview.copy(
+                                    loading = false,
+                                    failure = FilePreviewFailure.PDF,
+                                ),
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    return@launch
+                }
+                _state.update {
+                    if (it.filePreview.requestId == requestId) {
+                        it.copy(
+                            filePreview = it.filePreview.copy(
+                                loading = false,
+                                sourceFile = file,
+                                byteSize = source.byteSize,
+                                pdfPageCount = count,
+                            ),
+                        )
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+
+            var text: String? = null
+            var truncated = false
+            var docxText: String? = null
+            var docxFailure: FilePreviewFailure? = null
+            when (kind) {
+                FilePreviewKind.MARKDOWN, FilePreviewKind.TEXT -> {
+                    val prefix = withContext(Dispatchers.IO) {
+                        file.inputStream().use { input ->
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(16 * 1024)
+                            var remaining = FilePreviewPolicy.MAX_TEXT_PREVIEW_BYTES
+                            while (remaining > 0) {
+                                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                remaining -= read
+                            }
+                            output.toByteArray()
+                        }
+                    }
+                    text = String(prefix, Charsets.UTF_8)
+                    truncated = source.byteSize > prefix.size
+                }
+
+                FilePreviewKind.DOCX -> {
+                    when (val parsed = withContext(Dispatchers.IO) {
+                        runCatching { DocxPreview.render(file) }.getOrNull()
+                    }) {
+                        is DocxPreviewResult.Text -> docxText = parsed.value
+                        DocxPreviewResult.TooLarge -> docxFailure = FilePreviewFailure.TOO_LARGE
+                        DocxPreviewResult.Invalid,
+                        null,
+                        -> docxFailure = FilePreviewFailure.DOCX
+                    }
+                }
+
+                FilePreviewKind.IMAGE,
+                FilePreviewKind.OTHER,
+                FilePreviewKind.PDF,
+                -> Unit
+            }
             _state.update {
-                it.copy(
-                    filePreview = it.filePreview.copy(
-                        loading = false,
-                        byteSize = slice.byteSize,
-                        truncated = !slice.eof,
-                        text = if (kind == FileKind.TEXT) String(bytes, Charsets.UTF_8) else null,
-                        // An image larger than one slice would render as a corrupt
-                        // half-file; saying so is the honest answer.
-                        image = if (kind == FileKind.IMAGE && slice.eof) bytes else null,
-                        unsupported = kind == FileKind.IMAGE && !slice.eof,
-                    ),
-                )
+                if (it.filePreview.requestId == requestId) {
+                    it.copy(
+                        filePreview = it.filePreview.copy(
+                            loading = false,
+                            sourceFile = file,
+                            byteSize = source.byteSize,
+                            text = text,
+                            docxText = docxText,
+                            truncated = truncated,
+                            unsupported = kind == FilePreviewKind.OTHER,
+                            failure = docxFailure,
+                        ),
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    fun retryFilePreview() {
+        val preview = _state.value.filePreview
+        if (preview.path.isNotBlank() && preview.name.isNotBlank()) {
+            openFilePreview(preview.path, preview.name)
+        }
+    }
+
+    fun closeFilePreview() {
+        filePreviewGeneration += 1
+        val source = _state.value.filePreview.sourceFile
+        _state.update { it.copy(filePreview = FilePreviewUiState()) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                source?.parentFile?.deleteRecursively()
             }
         }
     }
 
     /**
-     * Render the first pages of a PDF.
+     * Render one PDF page when its row reaches the viewport.
      *
-     * `PdfRenderer` wants a file descriptor, so the bytes go through the cache; the
-     * file is deleted as soon as the pages are drawn. Page count is capped because
-     * each page is a full-screen bitmap: a 200-page report would be a memory leak
-     * with a nice name.
-     *
-     * @param bytes - the document.
-     * @returns the pages and how many the document has, or `null` when it cannot be
-     *   opened as a PDF at all.
+     * The renderer and input descriptor are opened for this page only. At most a
+     * small window of bitmaps is retained, and a stale request cannot publish over
+     * another document.
      */
-    private fun renderPdf(bytes: ByteArray): RenderedPdf? {
-        val file = java.io.File(getApplication<Application>().cacheDir, "preview.pdf")
-        return try {
-            file.writeBytes(bytes)
-            android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
-                    val total = renderer.pageCount
-                    val pages = ArrayList<android.graphics.Bitmap>(minOf(total, PDF_PAGE_LIMIT))
-                    for (index in 0 until minOf(total, PDF_PAGE_LIMIT)) {
-                        renderer.openPage(index).use { page ->
-                            // A white sheet: a rendered page has transparent pixels
-                            // wherever the PDF does, and those read as holes on a dark
-                            // theme.
-                            val bitmap = android.graphics.Bitmap.createBitmap(
-                                page.width * PDF_SCALE,
-                                page.height * PDF_SCALE,
-                                android.graphics.Bitmap.Config.ARGB_8888,
-                            )
-                            bitmap.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            pages += bitmap
-                        }
-                    }
-                    RenderedPdf(pages, total)
+    fun loadPdfPage(pageIndex: Int) {
+        val preview = _state.value.filePreview
+        val file = preview.sourceFile ?: return
+        if (!preview.open ||
+            preview.kind != FilePreviewKind.PDF ||
+            pageIndex !in 0 until preview.pdfPageCount ||
+            pageIndex in preview.pdfPages ||
+            pageIndex in preview.pdfLoadingPages ||
+            pageIndex in preview.pdfFailedPages
+        ) {
+            return
+        }
+        val requestId = preview.requestId
+        _state.update {
+            if (it.filePreview.requestId == requestId) {
+                it.copy(filePreview = it.filePreview.copy(pdfLoadingPages = it.filePreview.pdfLoadingPages + pageIndex))
+            } else {
+                it
+            }
+        }
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching { renderPdfPage(file, pageIndex) }.onFailure {
+                    note("pdf page $pageIndex failed: ${it.message}")
+                }.getOrNull()
+            }
+            _state.update {
+                if (it.filePreview.requestId != requestId) return@update it
+                val current = it.filePreview
+                val loading = current.pdfLoadingPages - pageIndex
+                if (bitmap == null) {
+                    it.copy(
+                        filePreview = current.copy(
+                            pdfLoadingPages = loading,
+                            pdfFailedPages = current.pdfFailedPages + pageIndex,
+                        ),
+                    )
+                } else {
+                    val retained = (current.pdfPages + (pageIndex to bitmap))
+                        .entries
+                        .sortedBy { entry -> kotlin.math.abs(entry.key - pageIndex) }
+                        .take(FilePreviewPolicy.MAX_PDF_LOADED_PAGES)
+                        .associate { entry -> entry.key to entry.value }
+                    it.copy(
+                        filePreview = current.copy(
+                            pdfLoadingPages = loading,
+                            pdfPages = retained,
+                        ),
+                    )
                 }
             }
+        }
+    }
+
+    /**
+     * Materialize a fresh FileProvider-readable copy and return the system chooser.
+     *
+     * The permission-bearing intent is created here so the UI cannot accidentally
+     * grant access to the private preview source. Each share gets a new directory
+     * under the one FileProvider export root.
+     */
+    fun prepareFilePreviewShare(onReady: (Intent) -> Unit) {
+        val preview = _state.value.filePreview
+        val source = preview.sourceFile
+        if (!preview.open || source == null || !source.isFile) {
+            _state.update {
+                it.copy(filePreview = it.filePreview.copy(sharing = false, shareFailure = true))
+            }
+            return
+        }
+        val requestId = preview.requestId
+        _state.update {
+            if (it.filePreview.requestId == requestId) {
+                it.copy(filePreview = it.filePreview.copy(sharing = true, shareFailure = false))
+            } else {
+                it
+            }
+        }
+        viewModelScope.launch {
+            val intent = withContext(Dispatchers.IO) { createPreviewShareIntent(preview, source) }
+            if (_state.value.filePreview.requestId != requestId) return@launch
+            _state.update {
+                it.copy(
+                    filePreview = it.filePreview.copy(
+                        sharing = false,
+                        shareFailure = intent == null,
+                    ),
+                )
+            }
+            if (intent != null) onReady(intent)
+        }
+    }
+
+    fun reportFilePreviewShareFailure() {
+        _state.update {
+            it.copy(filePreview = it.filePreview.copy(sharing = false, shareFailure = true))
+        }
+    }
+
+    private var filePreviewGeneration = 0L
+
+    private class DownloadedPreview(
+        val file: File,
+        val byteSize: Long,
+        val failure: FilePreviewFailure? = null,
+    )
+
+    private suspend fun downloadFilePreview(
+        socket: me.shirazu.mizar.kit.MizarConnection,
+        epoch: Int,
+        sessionId: String,
+        path: String,
+        name: String,
+        requestId: Long,
+    ): DownloadedPreview {
+        val directory = File(getApplication<Application>().cacheDir, "file-previews/$requestId")
+        val file = File(directory, FilePreviewPolicy.safeShareName(name))
+        val prepared = withContext(Dispatchers.IO) { directory.exists() || directory.mkdirs() }
+        if (!prepared) {
+            return DownloadedPreview(file, 0, FilePreviewFailure.CACHE)
+        }
+        var offset = 0L
+        var byteSize = 0L
+        var output: java.io.OutputStream? = null
+        try {
+            output = withContext(Dispatchers.IO) { file.outputStream().buffered() }
+            while (true) {
+                if (!ownership.isCurrent(epoch) || ownership.current !== socket) {
+                    throw IOException("preview connection changed")
+                }
+                val slice = socket.readFileSlice(sessionId, path, offset = offset)
+                if (offset == 0L && slice.byteSize > FilePreviewPolicy.MAX_SOURCE_BYTES) {
+                    withContext(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+                    return DownloadedPreview(file, slice.byteSize, FilePreviewFailure.TOO_LARGE)
+                }
+                byteSize = slice.byteSize
+                val bytes = slice.bytes()
+                if (bytes.isEmpty() && !slice.eof) {
+                    throw IOException("empty file slice")
+                }
+                if (offset + bytes.size > FilePreviewPolicy.MAX_SOURCE_BYTES) {
+                    withContext(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+                    return DownloadedPreview(file, byteSize, FilePreviewFailure.TOO_LARGE)
+                }
+                withContext(Dispatchers.IO) {
+                    output!!.write(bytes)
+                }
+                offset += bytes.size
+                if (slice.eof) break
+            }
+            withContext(Dispatchers.IO) { output?.close() }
+            output = null
+            return DownloadedPreview(file, byteSize)
         } catch (error: Throwable) {
-            note("pdf render failed: ${error.message}")
-            null
-        } finally {
-            file.delete()
+            withContext(Dispatchers.IO) {
+                runCatching { output?.close() }
+                file.parentFile?.deleteRecursively()
+            }
+            throw error
         }
     }
 
-    private class RenderedPdf(val pages: List<android.graphics.Bitmap>, val pageCount: Int)
-
-    /** How many pages a preview renders. */
-    private val PDF_PAGE_LIMIT = 5
-
-    /** Rendered at 1.5x so text is legible without a zoom control. */
-    private val PDF_SCALE = 2
-
-    /** How this screen can draw a file, decided by its extension. */
-    private enum class FileKind { TEXT, IMAGE, PDF, OTHER }
-
-    private fun kindOf(name: String): FileKind {
-        val extension = name.substringAfterLast('.', "").lowercase()
-        return when (extension) {
-            "md", "markdown", "txt", "log", "json", "yaml", "yml", "toml", "ini", "csv",
-            "kt", "kts", "java", "py", "ts", "tsx", "js", "jsx", "css", "html", "xml",
-            "sh", "bat", "ps1", "sql", "gradle", "properties",
-            -> FileKind.TEXT
-            "png", "jpg", "jpeg", "webp", "gif", "bmp",
-            -> FileKind.IMAGE
-            "pdf",
-            -> FileKind.PDF
-            else -> FileKind.OTHER
+    private fun pdfPageCount(file: File): Int? = runCatching {
+        android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            android.graphics.pdf.PdfRenderer(descriptor).use { it.pageCount }
         }
-    }
+    }.getOrNull()
+
+    private fun renderPdfPage(file: File, pageIndex: Int): android.graphics.Bitmap? =
+        android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
+                renderer.openPage(pageIndex).use { page ->
+                    val basePixels = page.width.toLong() * page.height.toLong()
+                    val scale = minOf(
+                        2.0,
+                        runCatching {
+                            kotlin.math.sqrt(FilePreviewPolicy.MAX_PDF_PIXELS.toDouble() / basePixels.toDouble())
+                        }.getOrDefault(1.0),
+                    ).coerceAtLeast(0.1)
+                    val width = (page.width * scale).toInt().coerceAtLeast(1)
+                    val height = (page.height * scale).toInt().coerceAtLeast(1)
+                    val bitmap = android.graphics.Bitmap.createBitmap(
+                        width,
+                        height,
+                        android.graphics.Bitmap.Config.ARGB_8888,
+                    )
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                }
+            }
+        }
+
+    private fun createPreviewShareIntent(preview: FilePreviewUiState, source: File): Intent? = runCatching {
+        val exportRoot = File(getApplication<Application>().cacheDir, "exports/shares")
+        exportRoot.mkdirs()
+        val directory = File(exportRoot, UUID.randomUUID().toString()).apply { mkdirs() }
+        val copy = File(directory, FilePreviewPolicy.safeShareName(preview.name.ifBlank { preview.path }))
+        source.copyTo(copy, overwrite = false)
+        val uri = FileProvider.getUriForFile(
+            getApplication(),
+            "${BuildConfig.APPLICATION_ID}.fileprovider",
+            copy,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = FilePreviewPolicy.mediaType(copy.name)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(getApplication<Application>().contentResolver, copy.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        Intent.createChooser(send, getApplication<Application>().getString(R.string.file_preview_share)).apply {
+            clipData = send.clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }.getOrNull()
 
     // ── password reset, sign-in, invite ──────────────────────────────────────
 
@@ -2005,7 +2293,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             java.io.File(app.filesDir, "conversation-cache"),
             java.io.File(app.cacheDir, "attachments"),
             java.io.File(app.cacheDir, "exports"),
-            java.io.File(app.cacheDir, "preview.pdf"),
+            java.io.File(app.cacheDir, "file-previews"),
         )
         var files = 0
         var bytes = 0L
@@ -2036,8 +2324,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) {
                 runCatching { java.io.File(app.cacheDir, "attachments").deleteRecursively() }
                 runCatching { java.io.File(app.cacheDir, "exports").deleteRecursively() }
+                runCatching { java.io.File(app.cacheDir, "file-previews").deleteRecursively() }
                 runCatching { java.io.File(app.cacheDir, "preview.pdf").delete() }
             }
+            filePreviewGeneration += 1
             _state.update { it.copy(filePreview = FilePreviewUiState()) }
         }
     }
