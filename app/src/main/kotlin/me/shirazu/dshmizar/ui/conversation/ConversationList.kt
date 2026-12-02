@@ -134,6 +134,11 @@ internal fun ConversationList(
     val liveConsumed = live != null && state.turns.indices.any { index ->
         liveApplies(state.turns[index], live, isLast = index == state.turns.lastIndex)
     }
+    val workflow = state.hostTools.goalPlan?.takeIf {
+        state.hostTools.connected &&
+            state.hostTools.hostId == state.host?.hostId &&
+            state.hostTools.sessionId == state.selectedSessionId
+    }
 
     LazyColumn(
         state = listState,
@@ -146,6 +151,12 @@ internal fun ConversationList(
         if (!state.exhausted && state.oldestSeq != null) {
             item(key = "loadOlder") {
                 LoadOlderRow(loading = state.loadingConversation, onLoadOlder = onLoadOlder)
+            }
+        }
+
+        if (workflow != null) {
+            item(key = "hostWorkflow") {
+                HostWorkflowCards(workflow)
             }
         }
 

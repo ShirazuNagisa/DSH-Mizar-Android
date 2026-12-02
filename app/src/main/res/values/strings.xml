@@ -182,6 +182,34 @@
     <string name="command_plan">Plan</string>
     <string name="command_compact">Compact</string>
     <string name="command_model">Model</string>
+    <string name="host_goal">Goal</string>
+    <string name="host_plan">Plan</string>
+    <string name="host_goal_active">ACTIVE</string>
+    <string name="host_goal_paused">PAUSED</string>
+    <string name="host_goal_blocked">BLOCKED</string>
+    <string name="host_goal_complete">COMPLETE</string>
+    <string name="host_plan_pending">Pending</string>
+    <string name="host_plan_in_progress">In progress</string>
+    <string name="host_plan_completed">Completed</string>
+    <string name="host_skill_search">Search commands and skills</string>
+    <string name="host_skills">Skills</string>
+    <string name="host_skills_unsupported">This computer\'s plugin is too old for skill search.</string>
+    <string name="host_skill_cached">Computer offline. Showing cached skills.</string>
+    <string name="host_skill_source">Source: %1$s</string>
+    <string name="host_skill_none">No matching skills.</string>
+    <string name="host_rewrite">Rewrite with computer</string>
+    <string name="host_rewrite_cancel">Cancel rewrite</string>
+    <string name="host_rewrite_more_detail">More detail</string>
+    <string name="host_rewrite_bullets">Bullet points</string>
+    <string name="host_rewrite_formal">More formal</string>
+    <string name="host_rewrite_model">Model: %1$s</string>
+    <string name="host_rewrite_disconnected">Connect to this computer to rewrite the draft.</string>
+    <string name="host_rewrite_no_model">Choose a model for this session before rewriting.</string>
+    <string name="host_rewrite_unsupported">This computer\'s plugin is too old to rewrite prompts.</string>
+    <string name="host_rewrite_invalid">The suggestion changed a path, command or language. Your draft is unchanged.</string>
+    <string name="host_rewrite_failed">The rewrite failed. Your draft is unchanged.</string>
+    <string name="host_git_files">%1$d files</string>
+    <string name="host_git_spoken">%1$d files, %2$d lines added, %3$d lines deleted</string>
 
     <!-- Interactions -->
     <string name="wants_to_run">Wants to run %1$s</string>

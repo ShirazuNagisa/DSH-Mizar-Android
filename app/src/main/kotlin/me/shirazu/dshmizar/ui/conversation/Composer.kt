@@ -34,10 +34,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -76,8 +80,12 @@ import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.ui.design.mizarPerform
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.HostEnhancementIssue
+import me.shirazu.dshmizar.domain.HostEnhancementPhase
+import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
 import me.shirazu.mizar.kit.ContextPressure
 import me.shirazu.mizar.kit.ModelRouting
+import me.shirazu.mizar.kit.WorkspaceGitStatus
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.modelLabel
 import me.shirazu.dshmizar.ui.design.LocalReduceMotion
@@ -117,6 +125,8 @@ internal fun Composer(
     running: Boolean,
     onChooseModel: (me.shirazu.mizar.kit.ModelSelection) -> Unit,
     onCommand: (String) -> Unit,
+    onEnhancePrompt: (HostPromptEnhanceIntent) -> Unit = {},
+    onCancelEnhancement: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
     /** Whether the stop button's companion may go round: it is the one running
@@ -143,6 +153,14 @@ internal fun Composer(
     var showingModel by remember { mutableStateOf(false) }
     var showingContext by remember { mutableStateOf(false) }
     var showingCommands by remember { mutableStateOf(false) }
+    var showingEnhancement by remember { mutableStateOf(false) }
+    val tools = state.hostTools.takeIf {
+        it.hostId == state.host?.hostId && it.sessionId == state.selectedSessionId
+    }
+    val enhancementSelection = state.selectedSessionId?.let { state.modelChoice[it] }
+        ?: state.stats?.model?.lastUsed
+        ?: state.stats?.model?.next
+    val enhancementModelLabel = modelLabel(enhancementSelection, state.modelCatalog)
 
     Column(
         modifier = Modifier
@@ -214,6 +232,50 @@ internal fun Composer(
             }
         }
 
+        tools?.workspaceGit?.let { git ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 6.dp, top = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WorkspaceGitCapsule(git)
+            }
+        }
+
+        tools?.enhancement?.issue?.let { issue ->
+            val message = stringResource(
+                when (issue) {
+                    HostEnhancementIssue.DISCONNECTED -> R.string.host_rewrite_disconnected
+                    HostEnhancementIssue.NO_MODEL -> R.string.host_rewrite_no_model
+                    HostEnhancementIssue.UNSUPPORTED -> R.string.host_rewrite_unsupported
+                    HostEnhancementIssue.INVALID_ANSWER -> R.string.host_rewrite_invalid
+                    HostEnhancementIssue.FAILED -> R.string.host_rewrite_failed
+                },
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = if (issue == HostEnhancementIssue.INVALID_ANSWER ||
+                        issue == HostEnhancementIssue.FAILED
+                    ) {
+                        MizarColors.Failure
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(13.dp),
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    message,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
         Spacer(Modifier.height(8.dp))
 
         Row(
@@ -230,17 +292,33 @@ internal fun Composer(
                 showingModel = showingModel,
                 showingContext = showingContext,
                 showingCommands = showingCommands,
+                showingEnhancement = showingEnhancement,
                 onModel = { showingModel = true },
                 onContext = { showingContext = true },
                 onCommands = { showingCommands = true },
+                onEnhancement = {
+                    if (state.hostTools.enhancement.phase == HostEnhancementPhase.RUNNING) {
+                        showingEnhancement = false
+                        onCancelEnhancement()
+                    } else {
+                        showingEnhancement = true
+                    }
+                },
                 onDismissModel = { showingModel = false },
                 onDismissContext = { showingContext = false },
                 onDismissCommands = { showingCommands = false },
+                onDismissEnhancement = { showingEnhancement = false },
                 onChooseModel = { selection ->
                     showingModel = false
                     onChooseModel(selection)
                 },
                 onCommand = onCommand,
+                onEnhancePrompt = { intent ->
+                    showingEnhancement = false
+                    onEnhancePrompt(intent)
+                },
+                enhancementEnabled = draft.isNotBlank(),
+                enhancementModelLabel = enhancementModelLabel,
                 onCompactContext = {
                     showingContext = false
                     onCompactContext()
@@ -265,14 +343,20 @@ private fun ComposerBarRow(
     showingModel: Boolean,
     showingContext: Boolean,
     showingCommands: Boolean,
+    showingEnhancement: Boolean,
     onModel: () -> Unit,
     onContext: () -> Unit,
     onCommands: () -> Unit,
+    onEnhancement: () -> Unit,
     onDismissModel: () -> Unit,
     onDismissContext: () -> Unit,
     onDismissCommands: () -> Unit,
+    onDismissEnhancement: () -> Unit,
     onChooseModel: (me.shirazu.mizar.kit.ModelSelection) -> Unit,
     onCommand: (String) -> Unit,
+    onEnhancePrompt: (HostPromptEnhanceIntent) -> Unit,
+    enhancementEnabled: Boolean,
+    enhancementModelLabel: String?,
     onCompactContext: () -> Unit = {},
     compactContextEnabled: Boolean = false,
     modifier: Modifier = Modifier,
@@ -293,11 +377,35 @@ private fun ComposerBarRow(
                 maxHeight = 340.dp,
             ) {
                 CommandContent(
+                    state = state,
                     attachmentsEnabled = attachmentsEnabled,
                     onPickPhoto = { onDismissCommands(); onPickPhoto() },
                     onPickFile = { onDismissCommands(); onPickFile() },
                     onCommand = { onCommand(it); onDismissCommands() },
                 )
+            }
+        }
+        if (state.hostTools.connected && !state.hostTools.enhancement.unsupported) {
+            Box {
+                HostEnhancementButton(
+                    open = showingEnhancement,
+                    running = state.hostTools.enhancement.phase == HostEnhancementPhase.RUNNING,
+                    enabled = enhancementEnabled,
+                    onClick = onEnhancement,
+                )
+                AnchoredPopover(
+                    expanded = showingEnhancement,
+                    onDismiss = onDismissEnhancement,
+                    title = stringResource(R.string.host_rewrite),
+                    width = PopoverSize.COMPACT_WIDTH,
+                    maxHeight = PopoverSize.COMPACT_HEIGHT,
+                ) {
+                    HostEnhancementContent(
+                        state = state.hostTools.enhancement,
+                        modelLabel = enhancementModelLabel,
+                        onChoose = onEnhancePrompt,
+                    )
+                }
             }
         }
         Box(modifier = Modifier.weight(1f, fill = false)) {
@@ -325,6 +433,92 @@ private fun ComposerBarRow(
                 )
             }
         }
+    }
+}
+
+/** The host model's explicit rewrite entry. */
+@Composable
+private fun HostEnhancementButton(
+    open: Boolean,
+    running: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val spoken = stringResource(
+        if (running) R.string.host_rewrite_cancel else R.string.host_rewrite,
+    )
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .background(Glass.fill(), Corner.lg)
+            .border(Glass.Hairline, MaterialTheme.colorScheme.outlineVariant, Corner.lg)
+            .then(if (enabled) Modifier.pressable(scale = 0.9f) else Modifier)
+            .shapedClickable(Corner.lg, enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = spoken },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (running) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(15.dp),
+                strokeWidth = 2.dp,
+            )
+        } else {
+            Icon(
+                Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    open -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(17.dp),
+            )
+        }
+    }
+}
+
+/** A compact working-tree summary, shown only after the host validates the session. */
+@Composable
+private fun WorkspaceGitCapsule(status: WorkspaceGitStatus) {
+    val spoken = stringResource(
+        R.string.host_git_spoken,
+        status.files,
+        status.additions,
+        status.deletions,
+    )
+    Row(
+        modifier = Modifier
+            .height(28.dp)
+            .background(Glass.fill(), Corner.lg)
+            .border(Glass.Hairline, MaterialTheme.colorScheme.outlineVariant, Corner.lg)
+            .padding(horizontal = 9.dp)
+            .semantics(mergeDescendants = true) { contentDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Default.AccountTree,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(13.dp),
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            stringResource(R.string.host_git_files, status.files),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "+${status.additions}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MizarColors.Running,
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            "-${status.deletions}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MizarColors.Failure,
+        )
     }
 }
 
