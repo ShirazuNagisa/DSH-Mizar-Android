@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.nio.file.Files
 import java.util.Base64
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -194,6 +195,94 @@ class StashTest {
             Frames.encodeHello("mz_x", capabilities = emptyList()),
         ).jsonObject
         assertFalse(without.containsKey("capabilities"))
+    }
+
+    @Test
+    fun `cache merge is idempotent and projects only missing turns`() {
+        val bundle = StashBundle(
+            bundleId = "desktop-bundle",
+            room = vectors.derivation.room,
+            hostId = "host-fixture-0001",
+            deviceId = "dev-fixture-0001",
+            epoch = 7,
+            createdAt = 1_795_088_046_248,
+            turns = listOf(
+                StashTurn(
+                    sessionId = "dsh:session",
+                    turn = 12,
+                    startedAt = 1_795_087_000_000,
+                    endedAt = 1_795_088_000_000,
+                    state = 11,
+                    entries = listOf(
+                        StreamEntry(55, 5, "我先看一下…"),
+                        StreamEntry(58, 6, "改好了。", isFinal = true),
+                    ),
+                ),
+            ),
+        )
+        val batch = StashIngestBatch(
+            bundles = listOf(bundle),
+            pulledIds = listOf("relay-bundle"),
+            now = 1_795_088_100_000,
+        )
+        val first = StashCache.merge(
+            current = null,
+            hostId = "host-fixture-0001",
+            credentialEpoch = "epoch-a",
+            batch = batch,
+        )
+        val second = StashCache.merge(
+            current = first,
+            hostId = "host-fixture-0001",
+            credentialEpoch = "epoch-a",
+            batch = batch,
+        )
+        assertEquals(1, second.replays.size)
+        assertEquals(1, second.sessionIndex.size)
+        assertEquals(listOf("relay-bundle"), second.pendingAcks.map { it.bundleId })
+
+        val restored = StashCache.restoredPage(first, "dsh:session", emptySet(), batch.now)
+        val turn = Conversation.turns(restored).single()
+        assertEquals(12, turn.turn)
+        assertEquals("completed", turn.endedReason)
+        assertEquals(listOf("改好了。"), turn.steps.mapNotNull { (it as? ConversationItem.Message)?.text })
+
+        assertTrue(StashCache.restoredPage(first, "dsh:session", setOf(12), batch.now).records.isEmpty())
+        assertEquals(
+            listOf("我先看一下…"),
+            StashCache.processItems(first, "dsh:session", setOf(12), batch.now)
+                .mapNotNull { (it as? ConversationItem.Activity)?.label },
+        )
+    }
+
+    @Test
+    fun `atomic stash commit survives reload and ACK clears only after success`() = runBlocking {
+        val directory = Files.createTempDirectory("android-stash-store").toFile()
+        val store = StashFileStore(directory)
+        val bundle = StashBundle(
+            bundleId = "desktop",
+            room = vectors.derivation.room,
+            hostId = "host",
+            deviceId = "device",
+            createdAt = 10,
+            turns = emptyList(),
+        )
+        store.ingest(
+            hostId = "host",
+            credentialEpoch = "epoch-a",
+            batch = StashIngestBatch(
+                bundles = listOf(bundle),
+                pulledIds = listOf("relay-id"),
+                now = 100,
+            ),
+        )
+
+        val reloaded = StashFileStore(directory)
+        assertEquals(listOf("relay-id"), reloaded.pendingAckIds("host", "epoch-a"))
+        assertEquals(emptyList(), reloaded.pendingAckIds("host", "epoch-b"))
+        reloaded.acknowledge("host", "epoch-a", listOf("relay-id"))
+        assertEquals(emptyList(), StashFileStore(directory).pendingAckIds("host", "epoch-a"))
+        directory.deleteRecursively()
     }
 
     private class StubTransport(
