@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.onFirst
+import androidx.compose.runtime.mutableStateOf
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import me.shirazu.dshmizar.ui.MizarTheme
@@ -32,10 +33,11 @@ class WideSidePlaneTest {
     @Test
     fun thePlaneOffersTurnsSubagentsAndSessionInfo() {
         var titlesAsked = false
+        val state = mutableStateOf(UiState(selectedSessionId = "parent"))
         rule.setContent {
             MizarTheme {
                 WideSidePlane(
-                    state = UiState(selectedSessionId = "parent"),
+                    state = state.value,
                     preview = me.shirazu.dshmizar.FilePreviewUiState(),
                     onScreen = emptySet(),
                     onPick = {},
@@ -51,6 +53,15 @@ class WideSidePlaneTest {
         rule.onAllNodesWithText(text(R.string.side_page_session_info)).onFirst().assertExists()
 
         rule.onAllNodesWithText(text(R.string.side_page_session_info)).onFirst().performClick()
+        // A selected id with no loaded metadata is still a selected session. Its cards
+        // show Unknown values instead of claiming that nothing is selected.
+        rule.onNodeWithText(text(R.string.session_info_environment)).assertExists()
+        rule.onNodeWithText(text(R.string.session_info_context)).assertExists()
+        rule.onNodeWithText(text(R.string.session_info_usage)).assertExists()
+
+        rule.runOnIdle {
+            state.value = state.value.copy(selectedSessionId = null)
+        }
         rule.onAllNodesWithText(text(R.string.session_info_no_session)).onFirst().assertExists()
 
         rule.onAllNodesWithText(text(R.string.side_page_subagents)).onFirst().performClick()
