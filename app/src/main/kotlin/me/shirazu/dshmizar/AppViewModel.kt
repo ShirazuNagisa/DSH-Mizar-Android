@@ -273,7 +273,7 @@ data class FilePreviewUiState(
     val kind: FilePreviewKind = FilePreviewKind.OTHER,
     val loading: Boolean = false,
     val text: String? = null,
-    val docxText: String? = null,
+    val docxDocument: DocxDocument? = null,
     /** The bounded local source used by the sheet and by a one-off share copy. */
     val sourceFile: File? = null,
     /** PDF pages are rendered only when their lazy-list row approaches the viewport. */
@@ -1306,7 +1306,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
             var text: String? = null
             var truncated = false
-            var docxText: String? = null
+            var docxDocument: DocxDocument? = null
             var docxFailure: FilePreviewFailure? = null
             when (kind) {
                 FilePreviewKind.MARKDOWN, FilePreviewKind.TEXT -> {
@@ -1332,7 +1332,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     when (val parsed = withContext(Dispatchers.IO) {
                         runCatching { DocxPreview.render(file) }.getOrNull()
                     }) {
-                        is DocxPreviewResult.Text -> docxText = parsed.value
+                        is DocxPreviewResult.Document -> docxDocument = parsed.value
                         DocxPreviewResult.TooLarge -> docxFailure = FilePreviewFailure.TOO_LARGE
                         DocxPreviewResult.Invalid,
                         null,
@@ -1353,7 +1353,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             sourceFile = file,
                             byteSize = source.byteSize,
                             text = text,
-                            docxText = docxText,
+                            docxDocument = docxDocument,
                             truncated = truncated,
                             unsupported = kind == FilePreviewKind.OTHER,
                             failure = docxFailure,
