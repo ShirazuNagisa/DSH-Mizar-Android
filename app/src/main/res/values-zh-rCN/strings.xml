@@ -200,6 +200,14 @@
 
     <string name="new_messages">%1$d 条新消息</string>
     <string name="copied">已复制</string>
+    <string name="message_actions">消息操作</string>
+    <string name="message_copy">复制</string>
+    <string name="message_edit">编辑</string>
+    <string name="message_select">选择文本</string>
+    <string name="message_share">分享提示</string>
+    <string name="message_selection_enabled">已启用文本选择，请再次长按消息。</string>
+    <string name="message_share_unavailable">没有可分享此提示的应用。</string>
+    <string name="message_moved_to_draft">提示已放回草稿。</string>
 
     <string name="jump_to_latest">回到最新</string>
 

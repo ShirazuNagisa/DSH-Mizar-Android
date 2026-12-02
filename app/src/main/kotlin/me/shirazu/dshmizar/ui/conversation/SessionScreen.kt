@@ -139,6 +139,7 @@ fun SessionScreen(
     val snackbar = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
     val copiedMessage = stringResource(R.string.copied)
+    val draftMessage = stringResource(R.string.message_moved_to_draft)
     // Whole-message copy. Selecting inside a bubble is for fragments and it is fiddly
     // with a thumb; "take the answer" is the common action and deserves one tap.
     val onCopy: (String) -> Unit = { text ->
@@ -146,7 +147,7 @@ fun SessionScreen(
         scope.launch { snackbar.showSnackbar(copiedMessage) }
     }
     val list = listState ?: rememberLazyListState()
-    var draft by remember { mutableStateOf("") }
+    var draft by remember(state.selectedSessionId) { mutableStateOf("") }
     // Whether the field holds the keyboard, so the dock can tuck into a pill.
     var composerFocused by remember { mutableStateOf(false) }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -600,6 +601,13 @@ fun SessionScreen(
                             now = now,
                             onLoadOlder = { scope.launch { model.loadOlder() } },
                             onCopy = onCopy,
+                            onEditPrompt = { prompt ->
+                                // Rewriting history is not part of this action. The
+                                // prompt goes back into the selected session's draft,
+                                // where the operator can revise it before sending.
+                                draft = prompt
+                                scope.launch { snackbar.showSnackbar(draftMessage) }
+                            },
                             onRetry = { model.sendPrompt(it) },
                             highlightTurn = highlightTurn,
                             canLoadDetail = state.advancedFeaturesUnlocked,

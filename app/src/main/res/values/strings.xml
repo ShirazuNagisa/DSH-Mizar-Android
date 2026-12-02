@@ -235,6 +235,14 @@
     <string name="status_failed">Last turn failed</string>
     <string name="new_messages">%1$d new</string>
     <string name="copied">Copied</string>
+    <string name="message_actions">Message actions</string>
+    <string name="message_copy">Copy</string>
+    <string name="message_edit">Edit</string>
+    <string name="message_select">Select Text</string>
+    <string name="message_share">Share Prompt</string>
+    <string name="message_selection_enabled">Text selection enabled. Long-press the message again.</string>
+    <string name="message_share_unavailable">No app can share this prompt.</string>
+    <string name="message_moved_to_draft">Prompt moved to the draft.</string>
 
     <string name="jump_to_latest">Latest</string>
 
