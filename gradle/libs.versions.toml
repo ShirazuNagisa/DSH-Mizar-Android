@@ -17,6 +17,7 @@ coil = "2.7.0"
 camerax = "1.4.1"
 mlkitBarcode = "17.3.0"
 securityCrypto = "1.1.0-alpha06"
+bouncyCastle = "1.78.1"
 firebaseBom = "33.7.0"
 googleServices = "4.4.2"
 junit4 = "4.13.2"
@@ -31,6 +32,7 @@ androidx-activity-compose = { module = "androidx.activity:activity-compose", ver
 androidx-lifecycle-runtime-ktx = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }
 androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "securityCrypto" }
+bouncycastle-provider = { module = "org.bouncycastle:bcprov-jdk15to18", version.ref = "bouncyCastle" }
 
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
 compose-ui = { module = "androidx.compose.ui:ui" }
