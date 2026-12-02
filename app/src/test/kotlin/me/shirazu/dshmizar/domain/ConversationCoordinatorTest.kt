@@ -69,6 +69,7 @@ class ConversationCoordinatorTest {
             },
             recordPage = { hostId, id, _ -> pagesCached += "$hostId/$id" },
             recordStats = { hostId, id, _ -> statsCached += "$hostId/$id" },
+            stashProjection = { _, _, _ -> null },
         )
 
         val ui get() = state.value

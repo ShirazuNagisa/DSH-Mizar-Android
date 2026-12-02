@@ -97,7 +97,7 @@ object SessionGrouping {
     ): List<SessionRow> = sessions.filter {
         !it.isSubagent &&
             (!it.blank || it.sessionId == selectedSessionId) &&
-            isKnownWorkspace(it.cwd, workspacePaths)
+            (it.isStashOnly || isKnownWorkspace(it.cwd, workspacePaths))
     }
 
     /**

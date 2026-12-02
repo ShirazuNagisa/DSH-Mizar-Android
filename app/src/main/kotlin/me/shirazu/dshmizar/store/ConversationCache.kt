@@ -31,19 +31,25 @@ data class CachedConversation(
     val updatedAtMillis: Long = System.currentTimeMillis(),
 )
 
-class ConversationCache(context: Context) {
+class ConversationCache internal constructor(
+    private val directory: File,
+    private val log: (String) -> Unit,
+) {
 
-    private val directory = File(context.filesDir, "conversation-cache")
+    constructor(context: Context) : this(
+        File(context.filesDir, "conversation-cache"),
+        { message -> Log.i(TAG, message) },
+    )
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     suspend fun load(hostId: String, sessionId: String): CachedConversation? = withContext(Dispatchers.IO) {
         runCatching { fileFor(hostId, sessionId).takeIf { it.isFile }?.readText() }
             .getOrNull()?.let { text ->
                 runCatching { json.decodeFromString<CachedConversation>(text) }
-                    .onFailure { Log.i(TAG, "cache decode failed: ${it.message}") }
+                    .onFailure { log("cache decode failed: ${it.message}") }
                     .getOrNull()
-                    .also { Log.i(TAG, "cache load ${it?.messages?.records?.size ?: 0} records for $sessionId") }
-            } ?: run { Log.i(TAG, "cache miss for $sessionId"); null }
+                    .also { log("cache load ${it?.messages?.records?.size ?: 0} records for $sessionId") }
+            } ?: run { log("cache miss for $sessionId"); null }
     }
 
     /** Fold one page of records into the cache, keeping the newest [MAX_RECORDS]. */
@@ -56,14 +62,47 @@ class ConversationCache(context: Context) {
                 stats = previous?.stats,
             )
             write(hostId, sessionId, snapshot)
-            Log.i(TAG, "cache wrote ${merged.size} records for $sessionId")
-        }.onFailure { Log.i(TAG, "cache write failed for $sessionId: $it") }
+            log("cache wrote ${merged.size} records for $sessionId")
+        }.onFailure { log("cache write failed for $sessionId: $it") }
     }
 
     suspend fun recordStats(hostId: String, sessionId: String, stats: SessionStatsResult) = withContext(Dispatchers.IO) {
         runCatching {
             val previous = load(hostId, sessionId) ?: return@runCatching
             write(hostId, sessionId, previous.copy(stats = stats, updatedAtMillis = System.currentTimeMillis()))
+        }
+    }
+
+    /**
+     * Replace one session only after a complete host page has arrived.
+     *
+     * This is the rebuild atomic unit: a failure before this method leaves the
+     * previous file untouched, so an interrupted rebuild never empties a session
+     * the operator can still read offline.
+     */
+    suspend fun replace(hostId: String, sessionId: String, page: SessionMessagesResult) = withContext(Dispatchers.IO) {
+        write(
+            hostId,
+            sessionId,
+            CachedConversation(
+                messages = page,
+                stats = null,
+                updatedAtMillis = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    /** Forget every cached transcript for one host. */
+    suspend fun removeHost(hostId: String) = withContext(Dispatchers.IO) {
+        File(directory, safe(hostId)).deleteRecursively()
+    }
+
+    /** Delete only files for sessions the confirmed host list no longer contains. */
+    suspend fun retainSessions(hostId: String, sessionIds: Set<String>) = withContext(Dispatchers.IO) {
+        val hostDirectory = File(directory, safe(hostId))
+        val keep = sessionIds.mapTo(HashSet()) { safe(it) + ".json" }
+        hostDirectory.listFiles()?.forEach { file ->
+            if (file.name !in keep) file.delete()
         }
     }
 
@@ -75,7 +114,7 @@ class ConversationCache(context: Context) {
      */
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         runCatching { directory.deleteRecursively() }
-            .onFailure { Log.i(TAG, "cache clear failed: $it") }
+            .onFailure { log("cache clear failed: $it") }
         Unit
     }
 

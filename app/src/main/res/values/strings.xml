@@ -125,6 +125,11 @@
     <string name="live_turn_stop">Stop</string>
     <string name="browse_offline">Browse offline</string>
     <string name="offline_banner">Offline · showing cached data</string>
+    <string name="cache_rebuild_offline">The computer did not confirm its session list. No cached data was deleted.</string>
+    <string name="cache_rebuild_running">Rebuilding session cache · %1$d of %2$d</string>
+    <string name="cache_rebuild_failed">Stopped at %1$s. Completed sessions were kept and this session still has its previous cache.</string>
+    <string name="cache_rebuild_done">Session cache rebuilt · %1$d sessions</string>
+    <string name="cache_rebuild_retry">Retry</string>
     <string name="subagents">Subagents</string>
     <string name="subagents_hint">Agents this session delegated work to. They are listed, not opened.</string>
     <string name="subagents_empty">No subagents yet</string>
