@@ -96,6 +96,7 @@ import me.shirazu.dshmizar.ui.design.glassCard
 import me.shirazu.dshmizar.ui.design.pressable
 import me.shirazu.dshmizar.ui.design.shapedClickable
 import me.shirazu.dshmizar.ui.localagent.toSettingsLocalAgent
+import me.shirazu.dshmizar.ui.localagent.LocalAgentModelsDialog
 import me.shirazu.dshmizar.ui.settings.HostPickerDialog
 import me.shirazu.dshmizar.ui.settings.NewSessionDialog
 import me.shirazu.dshmizar.ui.settings.SettingsDialog
@@ -485,6 +486,7 @@ fun Sidebar(
 private fun ConnectionFooter(model: AppViewModel, state: UiState) {
     var showingConnection by remember { mutableStateOf(false) }
     var showingSettings by remember { mutableStateOf(false) }
+    var showingLocalModels by remember { mutableStateOf(false) }
     var showingBalance by remember { mutableStateOf(false) }
     // A banner's button can name a settings page. The request arrives as a flow and
     // is consumed here, so the window is opened by the sidebar that owns it rather
@@ -664,11 +666,22 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
                 model.openSurveys()
             },
             localAgent = state.localAgentStatus?.toSettingsLocalAgent(),
+            onOpenLocalAgentModels = {
+                showingSettings = false
+                showingLocalModels = true
+            },
             onClearLocalAgentData = { model.clearLocalAgentData() },
             localAgentActive = state.localAgentActive,
             onUseLocalAgent = { model.useLocalAgent() },
             onLeaveLocalAgent = { model.leaveLocalAgent() },
             initialTopic = initialTopic,
+        )
+    }
+    if (showingLocalModels) {
+        LocalAgentModelsDialog(
+            model = model,
+            onDismiss = { showingLocalModels = false },
+            onChanged = { model.refreshLocalAgentStatus() },
         )
     }
     }
