@@ -628,7 +628,6 @@ fun SessionScreen(
                             onForkTurn = { atSeq -> model.forkSession(atSeq) },
                             onOpenFile = { path, name ->
                                 model.openFilePreview(path, name)
-                                onOpenSide(me.shirazu.dshmizar.ui.shell.SidePage.PREVIEW)
                             },
                         )
                     }

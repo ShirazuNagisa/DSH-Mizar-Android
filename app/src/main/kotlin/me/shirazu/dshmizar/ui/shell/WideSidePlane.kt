@@ -19,7 +19,8 @@ import me.shirazu.dshmizar.UiState
  * two cannot drift into different sets of pages.
  *
  * @param state - everything the pages read.
- * @param preview - the file the third page is showing, if any.
+ * @param preview - retained for the shared shell call site. Previews open in their
+ *   own modal sheet, while the standing third page is session information.
  * @param onScreen - which turns the conversation is currently showing.
  * @param onPick - called when a turn is picked from the index.
  * @param onLoadSubagentTitles - called when the subagents page comes to the front.
