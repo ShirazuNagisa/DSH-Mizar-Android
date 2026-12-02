@@ -43,7 +43,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -344,8 +346,9 @@ private fun annotatedDocxText(runs: List<DocxRun.Text>): AnnotatedString = build
 
 @Composable
 private fun DocxImagePreview(image: DocxRun.Image) {
-    val bitmap by produceState<Bitmap?>(initialValue = null, image.bytes) {
-        value = withContext(Dispatchers.IO) { decodeBoundedImage(image.bytes) }
+    var bitmap by remember(image.bytes) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(image.bytes) {
+        bitmap = withContext(Dispatchers.IO) { decodeBoundedImage(image.bytes) }
     }
     val decoded = bitmap
     if (decoded == null) {
@@ -463,8 +466,9 @@ private fun PreviewNotice(title: String, showProgress: Boolean) {
 @Composable
 private fun ImagePreview(preview: FilePreviewUiState) {
     val file = preview.sourceFile
-    val bitmap by produceState<Bitmap?>(initialValue = null, file?.path, file?.length()) {
-        value = withContext(Dispatchers.IO) {
+    var bitmap by remember(file?.path, file?.length()) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(file?.path, file?.length()) {
+        bitmap = withContext(Dispatchers.IO) {
             file?.takeIf { it.isFile }?.let(::decodeBoundedImage)
         }
     }
