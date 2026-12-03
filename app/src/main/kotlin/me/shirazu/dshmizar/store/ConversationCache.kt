@@ -11,6 +11,10 @@ import kotlinx.serialization.json.JsonElement
 import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionStatsResult
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * The last transcript and figures this phone read for one session.
@@ -31,19 +35,27 @@ data class CachedConversation(
     val updatedAtMillis: Long = System.currentTimeMillis(),
 )
 
-class ConversationCache(context: Context) {
+class ConversationCache internal constructor(
+    private val directory: File,
+    private val moveAtomically: (File, File) -> Unit = ::atomicallyMove,
+    private val log: (String) -> Unit,
+) {
 
-    private val directory = File(context.filesDir, "conversation-cache")
+    constructor(context: Context) : this(
+        directory = File(context.filesDir, "conversation-cache"),
+        moveAtomically = ::atomicallyMove,
+        log = { message -> Log.i(TAG, message) },
+    )
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     suspend fun load(hostId: String, sessionId: String): CachedConversation? = withContext(Dispatchers.IO) {
         runCatching { fileFor(hostId, sessionId).takeIf { it.isFile }?.readText() }
             .getOrNull()?.let { text ->
                 runCatching { json.decodeFromString<CachedConversation>(text) }
-                    .onFailure { Log.i(TAG, "cache decode failed: ${it.message}") }
+                    .onFailure { log("cache decode failed: ${it.message}") }
                     .getOrNull()
-                    .also { Log.i(TAG, "cache load ${it?.messages?.records?.size ?: 0} records for $sessionId") }
-            } ?: run { Log.i(TAG, "cache miss for $sessionId"); null }
+                    .also { log("cache load ${it?.messages?.records?.size ?: 0} records for $sessionId") }
+            } ?: run { log("cache miss for $sessionId"); null }
     }
 
     /** Fold one page of records into the cache, keeping the newest [MAX_RECORDS]. */
@@ -56,14 +68,61 @@ class ConversationCache(context: Context) {
                 stats = previous?.stats,
             )
             write(hostId, sessionId, snapshot)
-            Log.i(TAG, "cache wrote ${merged.size} records for $sessionId")
-        }.onFailure { Log.i(TAG, "cache write failed for $sessionId: $it") }
+            log("cache wrote ${merged.size} records for $sessionId")
+        }.onFailure { log("cache write failed for $sessionId: $it") }
     }
 
     suspend fun recordStats(hostId: String, sessionId: String, stats: SessionStatsResult) = withContext(Dispatchers.IO) {
         runCatching {
             val previous = load(hostId, sessionId) ?: return@runCatching
             write(hostId, sessionId, previous.copy(stats = stats, updatedAtMillis = System.currentTimeMillis()))
+        }
+    }
+
+    /**
+     * Replace one session only after a complete host page has arrived.
+     *
+     * This is the rebuild atomic unit: a failure before this method leaves the
+     * previous file untouched, so an interrupted rebuild never empties a session
+     * the operator can still read offline.
+     */
+    suspend fun replace(hostId: String, sessionId: String, page: SessionMessagesResult) = withContext(Dispatchers.IO) {
+        write(
+            hostId,
+            sessionId,
+            CachedConversation(
+                messages = page,
+                stats = null,
+                updatedAtMillis = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    /** Forget every cached transcript for one host. */
+    suspend fun removeHost(hostId: String) = withContext(Dispatchers.IO) {
+        File(directory, safe(hostId)).deleteRecursively()
+    }
+
+    /** Move a verified legacy host namespace without copying or dropping records. */
+    suspend fun moveHost(from: String, to: String) = withContext(Dispatchers.IO) {
+        if (from == to) return@withContext
+        val source = File(directory, safe(from))
+        if (!source.exists()) return@withContext
+        val target = File(directory, safe(to))
+        target.deleteRecursively()
+        target.parentFile?.mkdirs()
+        if (!source.renameTo(target)) {
+            source.copyRecursively(target, overwrite = true)
+            source.deleteRecursively()
+        }
+    }
+
+    /** Delete only files for sessions the confirmed host list no longer contains. */
+    suspend fun retainSessions(hostId: String, sessionIds: Set<String>) = withContext(Dispatchers.IO) {
+        val hostDirectory = File(directory, safe(hostId))
+        val keep = sessionIds.mapTo(HashSet()) { safe(it) + ".json" }
+        hostDirectory.listFiles()?.forEach { file ->
+            if (file.name !in keep) file.delete()
         }
     }
 
@@ -75,7 +134,7 @@ class ConversationCache(context: Context) {
      */
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         runCatching { directory.deleteRecursively() }
-            .onFailure { Log.i(TAG, "cache clear failed: $it") }
+            .onFailure { log("cache clear failed: $it") }
         Unit
     }
 
@@ -97,12 +156,22 @@ class ConversationCache(context: Context) {
 
     private fun write(hostId: String, sessionId: String, snapshot: CachedConversation) {
         val target = fileFor(hostId, sessionId)
-        target.parentFile?.mkdirs()
-        val temporary = File(target.parentFile, target.name + ".tmp")
-        temporary.writeText(json.encodeToString(snapshot))
-        if (!temporary.renameTo(target)) {
-            target.delete()
-            temporary.renameTo(target)
+        val parent = target.parentFile
+            ?: throw IOException("the conversation cache has no parent directory")
+        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+            throw IOException("the conversation cache directory could not be created")
+        }
+        val temporary = File.createTempFile("${target.name}.", ".tmp", parent)
+        try {
+            FileOutputStream(temporary).use { output ->
+                output.write(json.encodeToString(snapshot).toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            moveAtomically(temporary, target)
+        } finally {
+            if (temporary.exists() && !temporary.delete()) {
+                log("cache temporary file cleanup failed for $sessionId")
+            }
         }
     }
 
@@ -115,4 +184,13 @@ class ConversationCache(context: Context) {
         const val TAG = "mizar-notify"
         const val MAX_RECORDS = 400
     }
+}
+
+private fun atomicallyMove(source: File, target: File) {
+    Files.move(
+        source.toPath(),
+        target.toPath(),
+        StandardCopyOption.ATOMIC_MOVE,
+        StandardCopyOption.REPLACE_EXISTING,
+    )
 }

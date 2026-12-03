@@ -96,6 +96,7 @@ import me.shirazu.dshmizar.ui.design.glassCard
 import me.shirazu.dshmizar.ui.design.pressable
 import me.shirazu.dshmizar.ui.design.shapedClickable
 import me.shirazu.dshmizar.ui.localagent.toSettingsLocalAgent
+import me.shirazu.dshmizar.ui.localagent.LocalAgentModelsDialog
 import me.shirazu.dshmizar.ui.settings.HostPickerDialog
 import me.shirazu.dshmizar.ui.settings.NewSessionDialog
 import me.shirazu.dshmizar.ui.settings.SettingsDialog
@@ -116,7 +117,7 @@ fun Sidebar(
     shell: ShellState,
 ) {
     var query by remember { mutableStateOf("") }
-    val hostId = state.host?.hostId
+    val hostId = state.host?.storageKey
     var expanded by remember(hostId) { mutableStateOf(shell.expanded(hostId)) }
 
     // Which sessions have something waiting, for the raised-hand badges.
@@ -485,6 +486,7 @@ fun Sidebar(
 private fun ConnectionFooter(model: AppViewModel, state: UiState) {
     var showingConnection by remember { mutableStateOf(false) }
     var showingSettings by remember { mutableStateOf(false) }
+    var showingLocalModels by remember { mutableStateOf(false) }
     var showingBalance by remember { mutableStateOf(false) }
     // A banner's button can name a settings page. The request arrives as a flow and
     // is consumed here, so the window is opened by the sidebar that owns it rather
@@ -513,6 +515,7 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
         val route = when {
             !connected -> state.host?.displayName ?: ""
             state.isLocalNetwork -> stringResource(R.string.connection_via_lan)
+            state.isSelfHosted -> stringResource(R.string.connection_via_self_hosted)
             else -> stringResource(R.string.connection_via_relay)
         }
         Row(
@@ -664,11 +667,24 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
                 model.openSurveys()
             },
             localAgent = state.localAgentStatus?.toSettingsLocalAgent(),
+            onOpenLocalAgentModels = {
+                showingSettings = false
+                showingLocalModels = true
+            },
             onClearLocalAgentData = { model.clearLocalAgentData() },
             localAgentActive = state.localAgentActive,
             onUseLocalAgent = { model.useLocalAgent() },
             onLeaveLocalAgent = { model.leaveLocalAgent() },
+            onVerifyServer = { model.verifyAndApplyServer(it) },
+            onServerDraftChanged = { model.serverDraftChanged(it) },
             initialTopic = initialTopic,
+        )
+    }
+    if (showingLocalModels) {
+        LocalAgentModelsDialog(
+            model = model,
+            onDismiss = { showingLocalModels = false },
+            onChanged = { model.refreshLocalAgentStatus() },
         )
     }
     }

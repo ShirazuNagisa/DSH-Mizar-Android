@@ -12,7 +12,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import me.shirazu.dshmizar.Phase
 import me.shirazu.dshmizar.R
+import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.ui.account.AccountScreen
 import me.shirazu.dshmizar.ui.conversation.ContextContent
 import me.shirazu.dshmizar.ui.conversation.ConversationItemView
@@ -317,7 +319,10 @@ class VisualSnapshotTest {
             SnapshotPage {
                 UnpairedScreen(
                     model = SnapshotFixtures.model,
-                    account = SnapshotFixtures.accountSignedOut(),
+                    state = UiState(
+                        phase = Phase.UNPAIRED,
+                        account = SnapshotFixtures.accountSignedOut(),
+                    ),
                 )
             }
         }

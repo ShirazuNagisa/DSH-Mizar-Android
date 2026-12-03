@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import me.shirazu.dshmizar.R
+import me.shirazu.dshmizar.FilePreviewPolicy
 import me.shirazu.dshmizar.ui.design.ContinuousCornerShape
 import me.shirazu.dshmizar.ui.design.Corner
 import me.shirazu.dshmizar.ui.design.Radius
@@ -253,8 +255,9 @@ internal object MarkdownBlocks {
 @Composable
 internal fun inlineMarkdown(source: String, codeColor: Color, linkColor: Color): AnnotatedString {
     val document = remember(source) { Markdown.parse(source) }
+    val localFilesEnabled = LocalLocalFileLinksEnabled.current
     if (document.plain) return AnnotatedString(document.text)
-    return remember(document, codeColor, linkColor) {
+    return remember(document, codeColor, linkColor, localFilesEnabled) {
         buildAnnotatedString {
             append(document.text)
             for (span in document.spans) {
@@ -276,7 +279,10 @@ internal fun inlineMarkdown(source: String, codeColor: Color, linkColor: Color):
                 // destinations become links: a relative or empty target would open
                 // nothing, and a styled run that swallows taps is worse than plain text.
                 val url = span.url
-                if (span.style == MarkdownStyle.LINK && url != null && isOpenableLink(url)) {
+                if (span.style == MarkdownStyle.LINK &&
+                    url != null &&
+                    isOpenableLink(url, localFilesEnabled)
+                ) {
                     addLink(
                         LinkAnnotation.Url(
                             url = url,
@@ -302,8 +308,14 @@ internal fun inlineMarkdown(source: String, codeColor: Color, linkColor: Color):
  * The app leaves relative paths alone: they would open nothing (or an intent nobody
  * handles), and the text stays readable because the underline is already there.
  */
-private fun isOpenableLink(url: String): Boolean =
-    url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")
+private fun isOpenableLink(url: String, localFilesEnabled: Boolean): Boolean =
+    url.startsWith("http://") ||
+        url.startsWith("https://") ||
+        url.startsWith("mailto:") ||
+        (localFilesEnabled && FilePreviewPolicy.isLocalFileLink(url))
+
+/** Body links become local-file links only inside a session that supplied a handler. */
+internal val LocalLocalFileLinksEnabled = staticCompositionLocalOf { false }
 
 /** The blocks of a message, as a column. Selection is the caller's to wrap. */
 @Composable

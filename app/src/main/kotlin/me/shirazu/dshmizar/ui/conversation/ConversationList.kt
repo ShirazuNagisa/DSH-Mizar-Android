@@ -82,6 +82,8 @@ internal fun ConversationList(
     now: Long,
     onLoadOlder: () -> Unit,
     onCopy: (String) -> Unit,
+    /** Put a user prompt back into this conversation's draft. */
+    onEditPrompt: (String) -> Unit = {},
     onRetry: (String) -> Unit,
     highlightTurn: Int? = null,
     /** Whether this account may read a turn's whole log (paid, or on the LAN). */
@@ -134,6 +136,11 @@ internal fun ConversationList(
     val liveConsumed = live != null && state.turns.indices.any { index ->
         liveApplies(state.turns[index], live, isLast = index == state.turns.lastIndex)
     }
+    val workflow = state.hostTools.goalPlan?.takeIf {
+        state.hostTools.connected &&
+            state.hostTools.hostId == state.host?.hostId &&
+            state.hostTools.sessionId == state.selectedSessionId
+    }
 
     LazyColumn(
         state = listState,
@@ -149,9 +156,20 @@ internal fun ConversationList(
             }
         }
 
+        if (workflow != null) {
+            item(key = "hostWorkflow") {
+                HostWorkflowCards(workflow)
+            }
+        }
+
         if (state.turns.isEmpty()) {
             items(state.conversation, key = { it.id }) { item ->
-                ConversationItemView(item, isLastPrompt = false, onCopy = onCopy)
+                ConversationItemView(
+                    item,
+                    isLastPrompt = false,
+                    onCopy = onCopy,
+                    onEditPrompt = onEditPrompt,
+                )
             }
         } else {
             itemsIndexed(state.turns, key = { _, turn -> turn.id }) { index, turn ->
@@ -164,6 +182,7 @@ internal fun ConversationList(
                     turn = turn,
                     now = now,
                     onCopy = onCopy,
+                    onEditPrompt = onEditPrompt,
                     onRetry = onRetry,
                     highlighted = index == highlightTurn,
                     typing = turn.id == typingTurnId,
@@ -240,6 +259,7 @@ private fun TurnSection(
     turn: ConversationTurn,
     now: Long,
     onCopy: (String) -> Unit,
+    onEditPrompt: (String) -> Unit,
     onRetry: (String) -> Unit,
     highlighted: Boolean = false,
     /** This turn's answer arrived while looking: reveal it, do not blink it in. */
@@ -278,7 +298,12 @@ private fun TurnSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         turn.prompts.forEachIndexed { index, item ->
-            ConversationItemView(item, isLastPrompt = index == turn.prompts.size - 1, onCopy = onCopy)
+            ConversationItemView(
+                item,
+                isLastPrompt = index == turn.prompts.size - 1,
+                onCopy = onCopy,
+                onEditPrompt = onEditPrompt,
+            )
         }
 
         // Prompt, row, answer -- and the row does not move.

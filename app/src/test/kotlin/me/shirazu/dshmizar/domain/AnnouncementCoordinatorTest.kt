@@ -188,6 +188,22 @@ class AnnouncementCoordinatorTest {
     }
 
     @Test
+    fun `switching account or server clears the visible banner and queue`() = runTest {
+        val coordinator = AnnouncementCoordinator(
+            seen = FakeSeenStore(),
+            scope = backgroundScope,
+            feed = noFeed,
+            clock = { 10_000L },
+        )
+        coordinator.deliver(listOf(announcement("a"), announcement("b")))
+
+        coordinator.clear()
+
+        assertNull(coordinator.state.value.announcement)
+        assertEquals(0, coordinator.state.value.queued)
+    }
+
+    @Test
     fun `the socket is only wanted while signed in and in the foreground`() = runTest {
         val coordinator = AnnouncementCoordinator(
             seen = FakeSeenStore(),

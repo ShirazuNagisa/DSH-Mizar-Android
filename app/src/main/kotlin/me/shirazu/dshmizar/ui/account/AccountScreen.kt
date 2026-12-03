@@ -290,6 +290,8 @@ private fun SignedOut(model: AppViewModel, account: AccountUiState) {
 private fun SignedIn(model: AppViewModel, account: AccountUiState) {
     val profile = account.profile ?: return
     var confirmingDelete by remember { mutableStateOf(false) }
+    var removingDevice by remember { mutableStateOf<AccountDevice?>(null) }
+    var removingComputer by remember { mutableStateOf<AccountDesktop?>(null) }
 
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
@@ -378,7 +380,13 @@ private fun SignedIn(model: AppViewModel, account: AccountUiState) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     } else {
-        for (device in profile.devices) DeviceRow(device)
+        for (device in profile.devices) {
+            DeviceRow(
+                device = device,
+                busy = account.working,
+                onRemove = { if (!device.current) removingDevice = device },
+            )
+        }
     }
 
     // The account's computers: discovered by the relay, opened without a code.
@@ -416,6 +424,7 @@ private fun SignedIn(model: AppViewModel, account: AccountUiState) {
                     desktop = desktop,
                     busy = account.desktopsLoading,
                     onOpen = { model.openAccountDesktop(desktop) },
+                    onRemove = { removingComputer = desktop },
                 )
             }
             account.desktopsError?.let {
@@ -479,10 +488,74 @@ private fun SignedIn(model: AppViewModel, account: AccountUiState) {
             },
         )
     }
+    removingDevice?.let { device ->
+        AlertDialog(
+            onDismissRequest = { removingDevice = null },
+            title = { Text(stringResource(R.string.account_remove_device_title, device.name.ifBlank { device.id })) },
+            text = { Text(stringResource(R.string.account_remove_device_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        removingDevice = null
+                        model.removeAccountDevice(device.id)
+                    },
+                    enabled = !account.working,
+                ) {
+                    Text(
+                        stringResource(R.string.account_remove_device),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removingDevice = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
+    removingComputer?.let { desktop ->
+        AlertDialog(
+            onDismissRequest = { removingComputer = null },
+            title = {
+                Text(
+                    stringResource(
+                        R.string.account_remove_computer_title,
+                        desktop.name.ifBlank { desktop.deviceId },
+                    ),
+                )
+            },
+            text = { Text(stringResource(R.string.account_remove_computer_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        removingComputer = null
+                        model.removeAccountDevice(desktop.deviceId)
+                    },
+                    enabled = !account.working,
+                ) {
+                    Text(
+                        stringResource(R.string.account_remove_device),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { removingComputer = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
 }
 
 @Composable
-private fun DesktopRow(desktop: AccountDesktop, busy: Boolean, onOpen: () -> Unit) {
+private fun DesktopRow(
+    desktop: AccountDesktop,
+    busy: Boolean,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -507,11 +580,17 @@ private fun DesktopRow(desktop: AccountDesktop, busy: Boolean, onOpen: () -> Uni
         TextButton(onClick = onOpen, enabled = desktop.online && !busy) {
             Text(stringResource(R.string.account_computer_open))
         }
+        TextButton(onClick = onRemove, enabled = !busy) {
+            Text(
+                stringResource(R.string.account_remove_device),
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
     }
 }
 
 @Composable
-private fun DeviceRow(device: AccountDevice) {
+private fun DeviceRow(device: AccountDevice, busy: Boolean, onRemove: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -535,6 +614,13 @@ private fun DeviceRow(device: AccountDevice) {
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
             )
+        } else {
+            TextButton(onClick = onRemove, enabled = !busy) {
+                Text(
+                    stringResource(R.string.account_remove_device),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
         }
     }
 }

@@ -1,5 +1,8 @@
 package me.shirazu.dshmizar.ui.conversation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +43,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -53,6 +57,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -67,9 +73,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.shirazu.dshmizar.AppViewModel
+import me.shirazu.dshmizar.FilePreviewPolicy
+import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.stageAttachment
@@ -122,6 +131,7 @@ fun SessionScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val platformUriHandler = LocalUriHandler.current
     // The photo picker returns with no permission prompt; files go through the
     // document picker. Both stage into the app cache before the upload starts.
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -136,9 +146,31 @@ fun SessionScreen(
             model.addAttachment(staged.file, staged.name, staged.kind, staged.mediaType)
         }
     }
+    val dictationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            model.showComposerNotice(ComposerNotice.DICTATION_NEEDS_PERMISSION)
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val clipboard = LocalClipboardManager.current
     val copiedMessage = stringResource(R.string.copied)
+    val draftMessage = stringResource(R.string.message_moved_to_draft)
+    val localFileUriHandler = remember(platformUriHandler, state.selectedSessionId) {
+        object : UriHandler {
+            override fun openUri(uri: String) {
+                if (FilePreviewPolicy.isLocalFileLink(uri)) {
+                    val name = FilePreviewPolicy.fileName(uri)
+                    if (FilePreviewPolicy.isSupported(name)) {
+                        model.openFilePreview(FilePreviewPolicy.localPath(uri), name)
+                    }
+                } else {
+                    platformUriHandler.openUri(uri)
+                }
+            }
+        }
+    }
     // Whole-message copy. Selecting inside a bubble is for fragments and it is fiddly
     // with a thumb; "take the answer" is the common action and deserves one tap.
     val onCopy: (String) -> Unit = { text ->
@@ -146,7 +178,21 @@ fun SessionScreen(
         scope.launch { snackbar.showSnackbar(copiedMessage) }
     }
     val list = listState ?: rememberLazyListState()
-    var draft by remember { mutableStateOf("") }
+    val hostSuggestion = state.hostTools.enhancement.suggestion
+    LaunchedEffect(
+        hostSuggestion?.sessionId,
+        hostSuggestion?.originalDraft,
+        hostSuggestion?.text,
+        state.selectedSessionId,
+    ) {
+        val suggestion = hostSuggestion ?: return@LaunchedEffect
+        if (suggestion.sessionId == state.selectedSessionId &&
+            state.composer.draft == suggestion.originalDraft
+        ) {
+            model.replaceComposerDraft(suggestion.text)
+        }
+        model.consumeHostPromptSuggestion()
+    }
     // Whether the field holds the keyboard, so the dock can tuck into a pill.
     var composerFocused by remember { mutableStateOf(false) }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -166,6 +212,16 @@ fun SessionScreen(
     // that never loads at all. The model already skips a second fetch.
     LaunchedEffect(state.selectedSessionId) {
         if (state.selectedSessionId != null) model.loadCatalogs()
+    }
+    LaunchedEffect(state.composer.scope) {
+        if (state.composer.scope != null) model.probeComposerEnhancement()
+    }
+
+    LaunchedEffect(state.selectedSessionId) {
+        val preview = model.state.value.filePreview
+        if (preview.open && preview.sessionId != state.selectedSessionId) {
+            model.closeFilePreview()
+        }
     }
 
     // One ticker for every running turn on screen, alive only while this is.
@@ -536,8 +592,14 @@ fun SessionScreen(
                 }
                 Composer(
                     state = state,
-                    draft = draft,
-                    onDraft = { draft = it },
+                    input = state.composer,
+                    onDraft = { text, selection ->
+                        model.onComposerDraftChanged(
+                            text,
+                            selectionStart = selection.start,
+                            selectionEnd = selection.end,
+                        )
+                    },
                     running = running,
                     hasAttachments = state.attachments.any { it.readyId != null },
                     // Same gate the bar used to carry: attachments are a paid feature
@@ -547,22 +609,50 @@ fun SessionScreen(
                     onPickPhoto = { photoPicker.launch("image/*") },
                     onPickFile = { filePicker.launch("*/*") },
                     onChooseModel = { selection -> model.setModel(selection) },
+                    onEnhancePrompt = { source, intent ->
+                        model.enhancePrompt(state.composer.draft, intent, source)
+                    },
+                    onCancelEnhancement = { model.cancelComposerEnhancement() },
+                    onDownloadLocalEnhancement = { model.downloadComposerEnhancement() },
+                    onPendingSend = { model.sendPendingComposer(running) },
+                    onPendingReturn = { model.returnPendingComposer() },
+                    onPendingDelete = { model.deletePendingComposer() },
+                    onDismissNotice = { model.dismissComposerNotice() },
+                    onDictationStart = {
+                        when {
+                            !model.composerDictationSupported() ->
+                                model.showComposerNotice(ComposerNotice.DICTATION_UNAVAILABLE)
+
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) != PackageManager.PERMISSION_GRANTED -> {
+                                model.showComposerNotice(ComposerNotice.DICTATION_NEEDS_PERMISSION)
+                                dictationPermission.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+
+                            else -> model.beginComposerDictation()
+                        }
+                    },
+                    onDictationEnd = { model.endComposerDictation() },
+                    dictationSupported = Build.VERSION.SDK_INT >= 31,
                     // Compacting is a session command, not a paid feature; a running
                     // turn is the only thing that makes it meaningless.
                     onCompactContext = { model.compactSession() },
                     compactContextEnabled = !state.busy && state.selectedSessionId != null,
                     onCommand = { slash ->
                         // Into the draft: the operator finishes the sentence.
-                        draft = if (draft.isBlank()) "$slash " else "$draft $slash "
+                        val current = state.composer.draft
+                        val next = if (current.isBlank()) "$slash " else "$current $slash "
+                        model.onComposerDraftChanged(next, next.length, next.length)
                     },
                     onSend = {
-                        val text = draft
-                        draft = ""
+                        val text = state.composer.draft
                         val from = ComposerGeometry.fieldBounds
                         if (!reduceMotion && from != null && atBottom) {
                             flight = FlightSpec(text, from, System.nanoTime())
                         }
-                        model.sendPrompt(text)
+                        model.submitComposer(running)
                     },
                     onStop = { model.cancelTurn() },
                     // Alcor goes round the stop button only while it is the one
@@ -590,28 +680,39 @@ fun SessionScreen(
                     onRefresh = { model.refreshConversation() },
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    ProvideConversationImages(
-                        presenter = conversationImages,
-                        sessionId = state.selectedSessionId,
+                    CompositionLocalProvider(
+                        LocalUriHandler provides localFileUriHandler,
+                        LocalLocalFileLinksEnabled provides state.advancedFeaturesUnlocked,
                     ) {
-                        ConversationList(
-                            state = state,
-                            listState = list,
-                            now = now,
-                            onLoadOlder = { scope.launch { model.loadOlder() } },
-                            onCopy = onCopy,
-                            onRetry = { model.sendPrompt(it) },
-                            highlightTurn = highlightTurn,
-                            canLoadDetail = state.advancedFeaturesUnlocked,
-                            onLoadDetail = { model.loadTurnDetail(it) },
-                            canPreviewFiles = state.advancedFeaturesUnlocked,
-                            liveTurn = liveTurn,
-                            onForkTurn = { atSeq -> model.forkSession(atSeq) },
-                            onOpenFile = { path, name ->
-                                model.openFilePreview(path, name)
-                                onOpenSide(me.shirazu.dshmizar.ui.shell.SidePage.PREVIEW)
-                            },
-                        )
+                        ProvideConversationImages(
+                            presenter = conversationImages,
+                            sessionId = state.selectedSessionId,
+                        ) {
+                            ConversationList(
+                                state = state,
+                                listState = list,
+                                now = now,
+                                onLoadOlder = { scope.launch { model.loadOlder() } },
+                                onCopy = onCopy,
+                                onEditPrompt = { prompt ->
+                                    // Rewriting history is not part of this action. The
+                                    // prompt goes back into the selected session's draft,
+                                    // where the operator can revise it before sending.
+                                    model.replaceComposerDraft(prompt)
+                                    scope.launch { snackbar.showSnackbar(draftMessage) }
+                                },
+                                onRetry = { model.sendPrompt(it) },
+                                highlightTurn = highlightTurn,
+                                canLoadDetail = state.advancedFeaturesUnlocked,
+                                onLoadDetail = { model.loadTurnDetail(it) },
+                                canPreviewFiles = state.advancedFeaturesUnlocked,
+                                liveTurn = liveTurn,
+                                onForkTurn = { atSeq -> model.forkSession(atSeq) },
+                                onOpenFile = { path, name ->
+                                    model.openFilePreview(path, name)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -625,6 +726,22 @@ fun SessionScreen(
             overlaySize = overlaySize,
             overlayOrigin = overlayOrigin,
             onDone = { if (flight?.key == spec.key) flight = null },
+        )
+    }
+
+    val preview = state.filePreview
+    if (preview.open && preview.sessionId == state.selectedSessionId) {
+        FilePreviewSheet(
+            preview = preview,
+            onDismiss = model::closeFilePreview,
+            onRetry = model::retryFilePreview,
+            onShare = {
+                model.prepareFilePreviewShare { intent ->
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { model.reportFilePreviewShareFailure() }
+                }
+            },
+            onLoadPdfPage = model::loadPdfPage,
         )
     }
     }

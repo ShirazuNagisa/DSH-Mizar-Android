@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 
 /**
@@ -160,6 +161,7 @@ object Frames {
         deviceModel: String? = null,
         id: String? = null,
         engine: String? = null,
+        capabilities: List<String> = MIZAR_CLIENT_CAPABILITIES,
     ): String = buildJsonObject {
         put("v", JsonPrimitive(MIZAR_PROTOCOL_VERSION))
         put("type", JsonPrimitive("hello"))
@@ -172,6 +174,9 @@ object Frames {
         // phone that paired by scanning a code chooses. Omitted when unscoped, which
         // is what every phone before agent switching did.
         if (engine != null) put("engine", JsonPrimitive(engine))
+        if (capabilities.isNotEmpty()) {
+            put("capabilities", JsonArray(capabilities.map(::JsonPrimitive)))
+        }
         put("protocolVersion", JsonPrimitive(MIZAR_PROTOCOL_VERSION))
     }.toString()
 

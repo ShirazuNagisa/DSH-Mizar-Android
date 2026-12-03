@@ -1,5 +1,7 @@
 package me.shirazu.dshmizar.ui.conversation
 
+import android.content.Intent
+import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -31,11 +33,18 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +58,12 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -83,6 +98,8 @@ internal fun ConversationItemView(
     item: ConversationItem,
     isLastPrompt: Boolean,
     onCopy: (String) -> Unit,
+    /** First-party users can put a selected prompt back into that session's draft. */
+    onEditPrompt: (String) -> Unit = {},
     /** This answer arrived while the operator was watching: type it on. */
     typing: Boolean = false,
 ) {
@@ -92,6 +109,7 @@ internal fun ConversationItemView(
                 item.text,
                 tail = isLastPrompt,
                 onCopy = onCopy,
+                onEditPrompt = onEditPrompt,
                 attachments = item.attachments,
             )
             ConversationItem.Role.ASSISTANT -> AgentText(item.text, typing = typing, onCopy = onCopy)
@@ -206,8 +224,14 @@ private fun UserBubble(
     text: String,
     tail: Boolean,
     onCopy: (String) -> Unit,
+    onEditPrompt: (String) -> Unit,
     attachments: List<me.shirazu.mizar.kit.ConversationAttachment> = emptyList(),
 ) {
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    var menuOpen by remember(text) { mutableStateOf(false) }
+    var selecting by remember(text) { mutableStateOf(false) }
+    val longPressLabel = stringResource(R.string.message_actions)
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(horizontalAlignment = Alignment.End) {
             // What was sent with it. The bytes went to the host and are gone from
@@ -219,8 +243,91 @@ private fun UserBubble(
                 }
                 Spacer(Modifier.height(2.dp))
             }
-            SelectionContainer {
-                SentBubbleBody(text = text, tail = tail, onCopy = onCopy)
+            Box(
+                modifier = Modifier
+                    .then(
+                        if (selecting) {
+                            Modifier
+                        } else {
+                            Modifier.pointerInput(text) {
+                                detectTapGestures(
+                                    onLongPress = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        menuOpen = true
+                                    },
+                                )
+                            }
+                        },
+                    )
+                    .semantics {
+                        onLongClick(label = longPressLabel) {
+                            menuOpen = true
+                            true
+                        }
+                    },
+            ) {
+                SelectionContainer {
+                    SentBubbleBody(text = text, tail = tail, onCopy = onCopy)
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_copy)) },
+                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onCopy(text)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_edit)) },
+                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            onEditPrompt(text)
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_select)) },
+                        leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            selecting = true
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.message_selection_enabled),
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.message_share)) },
+                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                        onClick = {
+                            menuOpen = false
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                            }
+                            runCatching {
+                                context.startActivity(
+                                    Intent.createChooser(
+                                        send,
+                                        context.getString(R.string.message_share),
+                                    ),
+                                )
+                            }.onFailure {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.message_share_unavailable),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                        },
+                    )
+                }
             }
         }
     }

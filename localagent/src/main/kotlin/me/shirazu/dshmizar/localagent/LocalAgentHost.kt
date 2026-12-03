@@ -109,6 +109,21 @@ class LocalAgentHost(
     )
 
     /**
+     * A second, independent connection for local settings.
+     *
+     * The kernel serves several connections, so opening this one does not disturb
+     * the conversation socket. The caller owns its lifecycle and must disconnect it.
+     */
+    fun adminConnection(): MizarConnection = MizarConnection(
+        configuration(),
+        makeTransport = { openTransport() },
+    )
+
+    /** Read a saved provider key for the edit form's credential test. */
+    internal fun storedApiKey(providerID: String): String? =
+        engine?.let { current -> runCatching { current.storedApiKey("apiKey.$providerID") }.getOrNull() }
+
+    /**
      * What the settings page and the agent picker need.
      *
      * A status read boots the kernel, so it costs one boot on a cold process and is

@@ -75,8 +75,14 @@ data class HostInfo(
         get() = supports(PLUGIN_CAPABILITY_DEEPSEEK_BALANCE)
 
     companion object {
-        /** The one capability the current plugin advertises (see `server.rs` `host.info`). */
+        /** The wallet card is available only on a DSH-scoped host that advertises it. */
         const val PLUGIN_CAPABILITY_DEEPSEEK_BALANCE: String = "deepseek.balance.v1"
+
+        /** Agent skills are independent of the connection's selected engine. */
+        const val PLUGIN_CAPABILITY_AGENT_SKILLS: String = "agent.skills.v1"
+
+        /** The composer's working-tree capsule. */
+        const val PLUGIN_CAPABILITY_WORKSPACE_GIT: String = "workspace.git.v1"
     }
 }
 
@@ -160,6 +166,9 @@ data class SessionRow(
 
     /** A forked conversation: it has a parent, but it is the operator's own work. */
     val isFork: Boolean get() = parentSessionId != null && !isSubagent
+
+    /** A row inferred from an offline stash, not returned in a host session list. */
+    val isStashOnly: Boolean get() = origin == "stash"
 }
 
 /** `session.stats`. */

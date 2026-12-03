@@ -74,16 +74,25 @@ internal class SendCoordinator(
      *   turn instead of a queued message. Only written when true: an older host
      *   that does not know the key must keep queueing, which is its default.
      */
-    fun send(message: String, steer: Boolean = false) {
+    fun send(
+        message: String,
+        steer: Boolean = false,
+        onResult: (Boolean) -> Unit = {},
+    ) {
         val current = store.state.value
         val ready = current.attachments.filter { it.readyId != null }
-        if (message.isBlank() && ready.isEmpty()) return
+        if (message.isBlank() && ready.isEmpty()) {
+            onResult(false)
+            return
+        }
         if (current.attachments.any { it.readyId == null && it.error == null }) {
             store.update { it.copy(problem = strings.get(R.string.attachment_still_uploading)) }
+            onResult(false)
             return
         }
         current.attachments.firstNotNullOfOrNull { it.error }?.let { failure ->
             store.update { it.copy(problem = failure) }
+            onResult(false)
             return
         }
         if (submitting) return
@@ -93,11 +102,13 @@ internal class SendCoordinator(
             val sessionId = store.state.value.selectedSessionId
             if (socket == null || sessionId == null) {
                 submitting = false
+                onResult(false)
                 return@launch
             }
             // A fresh key per submission: reusing one would make a second identical
             // message look like a retry of the first and be dropped by the host.
             val requestId = UUID.randomUUID().toString()
+            var accepted = false
             try {
                 val result = try {
                     socket.prompt(
@@ -124,15 +135,22 @@ internal class SendCoordinator(
                 }
                 if (!result.accepted) {
                     store.update { it.copy(problem = "the host did not accept the message") }
+                    onResult(false)
                     return@launch
                 }
+                accepted = true
                 // The host owns the bytes once the prompt is accepted; the staging
                 // files have done their job and any retry would be a new prompt.
                 clearAttachments()
+                onResult(true)
                 if (message.isNotBlank()) awaitRecorded(message)
                 reload()
             } catch (error: Throwable) {
                 store.update { it.copy(problem = describe(error)) }
+                // A read after acceptance is a refresh failure, not a send failure.
+                // Reporting false here would tell the composer to restore text the
+                // host already owns and encourage a duplicate submission.
+                if (!accepted) onResult(false)
             }
         }
     }

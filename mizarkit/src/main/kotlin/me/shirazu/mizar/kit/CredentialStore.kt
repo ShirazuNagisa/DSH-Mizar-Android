@@ -24,10 +24,29 @@ data class PairedHost(
     val deviceId: String,
     val deviceToken: String,
     val pairedAtMillis: Long = System.currentTimeMillis(),
+    /**
+     * Stable local identity assigned before an account-created host is bound.
+     *
+     * Records written before this field existed fall back to [hostId], preserving
+     * their existing cache/index/activity namespace.
+     */
+    val pairingId: String? = null,
+    /** The account directory row that created this pairing, when there is one. */
+    val accountDesktopId: String? = null,
+    /**
+     * The server/account namespace this pairing belongs to.
+     *
+     * Absent only on records written before server selection existed. The app
+     * infers and persists a scope when it first reads them.
+     */
+    val serverScope: String? = null,
 ) {
     /** What the UI calls this machine. */
     val displayName: String
         get() = label?.trim()?.takeIf { it.isNotEmpty() } ?: hostName
+
+    /** Stable key for credentials, indexes and caches in this server namespace. */
+    val storageKey: String get() = ServerScope.storageKey(this)
 
     /**
      * Where to try, in order.
@@ -131,13 +150,13 @@ class InMemoryCredentialStore(hosts: List<PairedHost> = emptyList()) : Credentia
     private val store = LinkedHashMap<String, PairedHost>()
 
     init {
-        for (host in hosts) store[host.hostId] = host
+        for (host in hosts) store[host.storageKey] = host
     }
 
     override suspend fun loadAll(): List<PairedHost> = store.values.toList()
 
     override suspend fun save(host: PairedHost) {
-        store[host.hostId] = host
+        store[host.storageKey] = host
     }
 
     override suspend fun remove(hostId: String) {

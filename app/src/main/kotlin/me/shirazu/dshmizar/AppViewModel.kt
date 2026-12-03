@@ -1,9 +1,11 @@
 package me.shirazu.dshmizar
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -35,6 +37,7 @@ import me.shirazu.dshmizar.domain.CONVERSATION_REFRESH_PAGE
 import me.shirazu.dshmizar.domain.ConnectionMonitor
 import me.shirazu.dshmizar.domain.ConversationCoordinator
 import me.shirazu.dshmizar.domain.ConversationPrefetch
+import me.shirazu.dshmizar.domain.ComposerInputCoordinator
 import me.shirazu.dshmizar.domain.SendCoordinator
 import me.shirazu.dshmizar.domain.ReconnectCoordinator
 import me.shirazu.dshmizar.domain.RouteOutcome
@@ -51,17 +54,28 @@ import me.shirazu.dshmizar.domain.SocketInteractionsLink
 import me.shirazu.dshmizar.domain.LinkOwnership
 import me.shirazu.dshmizar.domain.LiveTurnCoordinator
 import me.shirazu.dshmizar.domain.FlowStateStore
+import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
+import me.shirazu.dshmizar.domain.HostPromptEnhancement
+import me.shirazu.dshmizar.domain.HostToolsCoordinator
 import me.shirazu.dshmizar.domain.SettingsCoordinator
+import me.shirazu.dshmizar.domain.StashCoordinator
+import me.shirazu.dshmizar.domain.StashDeferredReason
 import me.shirazu.dshmizar.domain.SocketActivityLink
+import me.shirazu.dshmizar.domain.SocketHostToolsLink
 import me.shirazu.dshmizar.domain.SocketSettingsLink
 import me.shirazu.dshmizar.domain.PreferencesCoordinator
 import me.shirazu.dshmizar.domain.storedPreferences
 import me.shirazu.dshmizar.push.PushTokens
+import me.shirazu.dshmizar.push.AndroidPushNotifications
+import me.shirazu.dshmizar.push.PushPairIdentity
+import me.shirazu.dshmizar.push.pushIdentity
 import me.shirazu.dshmizar.push.ConnectionService
 import me.shirazu.dshmizar.push.LiveTurn
 import me.shirazu.dshmizar.push.LiveTurnCommands
 import me.shirazu.dshmizar.push.Notifications
 import me.shirazu.dshmizar.store.ActivityStore
+import me.shirazu.dshmizar.store.FileAgentSkillStore
+import me.shirazu.dshmizar.store.SharedPreferencesComposerDraftStore
 import me.shirazu.dshmizar.store.ConversationCache
 import me.shirazu.dshmizar.store.EncryptedAccountStore
 import me.shirazu.mizar.kit.account.AccountClient
@@ -108,6 +122,9 @@ import me.shirazu.dshmizar.domain.toUi
 import me.shirazu.dshmizar.ui.conversation.ConversationImageBridge
 import me.shirazu.dshmizar.ui.conversation.ConversationImagePresenter
 import me.shirazu.dshmizar.ui.conversation.PictureFacts
+import me.shirazu.dshmizar.ui.conversation.ComposerDictation
+import me.shirazu.dshmizar.ui.conversation.ComposerLocalModel
+import me.shirazu.dshmizar.ui.conversation.MlKitComposerLocalModel
 import me.shirazu.dshmizar.ui.settings.SettingsFileCache
 import me.shirazu.dshmizar.ui.settings.SettingsTopic
 import me.shirazu.dshmizar.domain.AnnouncementAction
@@ -145,7 +162,19 @@ import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionRow
 import me.shirazu.mizar.kit.SessionStatsFrame
 import me.shirazu.mizar.kit.SessionStatsResult
+import me.shirazu.mizar.kit.OkHttpStashTransport
+import me.shirazu.mizar.kit.StashCache
+import me.shirazu.mizar.kit.StashCacheState
+import me.shirazu.mizar.kit.StashConversationProjection
+import me.shirazu.mizar.kit.StashFileStore
 import me.shirazu.mizar.kit.ServerFrame
+import me.shirazu.mizar.kit.SelfHostedDesktop
+import me.shirazu.mizar.kit.SelfHostedDirectoryClient
+import me.shirazu.mizar.kit.ServerMode
+import me.shirazu.mizar.kit.ServerProbe
+import me.shirazu.mizar.kit.ServerProbeError
+import me.shirazu.mizar.kit.ServerScope
+import me.shirazu.mizar.kit.ServerSelection
 import me.shirazu.mizar.kit.WorkspaceGroup
 import me.shirazu.mizar.kit.WorkspaceListResult
 import me.shirazu.mizar.kit.WorkspaceRow
@@ -158,6 +187,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 /** Which screen the app is on, which is a property of the connection rather than of navigation. */
 enum class Phase { LAUNCHING, UNPAIRED, CONNECTING, READY, FAILED }
@@ -229,28 +259,58 @@ data class BalanceUiState(
  * is "cannot preview here", which is a state rather than an error -- the file
  * exists and the computer can open it, this phone just cannot draw it.
  */
+enum class FilePreviewFailure {
+    READ,
+    TOO_LARGE,
+    CACHE,
+    PDF,
+    DOCX,
+    SHARE,
+}
+
 data class FilePreviewUiState(
     val open: Boolean = false,
+    /** The request that owns every asynchronous preview update. */
+    val requestId: Long = 0,
+    val sessionId: String? = null,
+    val hostId: String? = null,
     val path: String = "",
     val name: String = "",
+    val kind: FilePreviewKind = FilePreviewKind.OTHER,
     val loading: Boolean = false,
     val text: String? = null,
-    val image: ByteArray? = null,
-    /** The first pages of a PDF, already rendered: the framework's renderer needs a file. */
-    val pages: List<android.graphics.Bitmap> = emptyList(),
-    /** How many pages the document has, so the screen can say what it left out. */
-    val pageCount: Int = 0,
+    val docxDocument: DocxDocument? = null,
+    /** The bounded local source used by the sheet and by a one-off share copy. */
+    val sourceFile: File? = null,
+    /** PDF pages are rendered only when their lazy-list row approaches the viewport. */
+    val pdfPages: Map<Int, android.graphics.Bitmap> = emptyMap(),
+    val pdfLoadingPages: Set<Int> = emptySet(),
+    val pdfFailedPages: Set<Int> = emptySet(),
+    val pdfPageCount: Int = 0,
     /** The whole file's size, so a first page can say how much is missing. */
     val byteSize: Long = 0,
-    /** More than the first page exists and was not read. */
+    /** Text is shown from the first 256 KB while sharing still uses the full source. */
     val truncated: Boolean = false,
     /** The file is real, and not something this screen can draw. */
     val unsupported: Boolean = false,
-    val failed: Boolean = false,
+    val failure: FilePreviewFailure? = null,
+    val sharing: Boolean = false,
+    val shareFailure: Boolean = false,
 )
 
 /** A registration whose code has been asked for and not yet typed. */
 data class PendingRegistration(val username: String, val email: String, val password: String)
+
+/** Progress and recoverable failure for a host-confirmed cache rebuild. */
+data class CacheRebuildUiState(
+    val running: Boolean = false,
+    val total: Int = 0,
+    val done: Int = 0,
+    val currentSessionId: String? = null,
+    val failedSessionId: String? = null,
+    val error: String? = null,
+    val completed: Boolean = false,
+)
 
 /** Everything the UI draws. */
 data class UiState(
@@ -286,6 +346,8 @@ data class UiState(
     val modelCatalog: ModelCatalog? = null,
     val permissionCatalog: PermissionCatalog? = null,
     val modelChoice: Map<String, ModelSelection> = emptyMap(),
+    /** Goal, plan, Git, skills and one-shot rewrite state for the live host. */
+    val hostTools: HostToolsUiState = HostToolsUiState(),
     /** The model a session started from the home screen should begin on. */
     val newSessionModel: ModelSelection? = null,
     val problem: String? = null,
@@ -351,6 +413,8 @@ data class UiState(
     val activityError: String? = null,
     /** Attachments staged for the next prompt, uploaded in the background. */
     val attachments: List<DraftAttachment> = emptyList(),
+    /** The draft and held prompt that belong to the open session. */
+    val composer: ComposerInputUiState = ComposerInputUiState(),
     /** The host's advertised attachment limits, read once per connection. */
     val attachmentCapabilities: AttachmentCapabilities? = null,
     /** An upload is still running; send is refused until every draft is ready. */
@@ -361,6 +425,8 @@ data class UiState(
     val account: AccountUiState = AccountUiState(),
     val balance: BalanceUiState = BalanceUiState(),
     val filePreview: FilePreviewUiState = FilePreviewUiState(),
+    /** A per-session replacement of the local session cache, when the operator asks. */
+    val cacheRebuild: CacheRebuildUiState = CacheRebuildUiState(),
     /**
      * The open session's running turn, reduced from the host's state channel.
      *
@@ -383,12 +449,86 @@ data class UiState(
     val onboardingOpen: Boolean = false,
     /** The guide is replaying because this build is newer than the stored version. */
     val onboardingUpdate: Boolean = false,
+    /** The official or self-hosted relay this app is scoped to. */
+    val serverSelection: ServerSelection = ServerSelection.official,
+    /** A saved choice is verified; a failed new choice cannot be left in the guide. */
+    val serverReady: Boolean = true,
+    val serverVerifying: Boolean = false,
+    val serverError: String? = null,
+    /** The current self-hosted relay's own online-computer directory. */
+    val selfHostedDesktops: List<SelfHostedDesktop> = emptyList(),
+    val selfHostedDesktopsLoading: Boolean = false,
+    val selfHostedDesktopsError: String? = null,
 ) {
     /**
      * The gate iOS uses for attachments and the running turn's detail: a paying
      * account anywhere, or any account on the LAN (which costs the relay nothing).
      */
-    val advancedFeaturesUnlocked: Boolean get() = account.isPaid || isLocalNetwork
+    val isSelfHosted: Boolean get() = serverSelection.isSelfHosted
+
+    val advancedFeaturesUnlocked: Boolean get() = isSelfHosted || account.isPaid || isLocalNetwork
+
+    /** Drop every view of the previous computer/account scope. Preferences survive. */
+    fun withoutHostScope(): UiState = copy(
+        phase = Phase.UNPAIRED,
+        pairingStage = null,
+        syncProgress = null,
+        syncEtaMillis = null,
+        offlineBrowser = false,
+        subagentTitles = emptyMap(),
+        subagentLoading = false,
+        hosts = emptyList(),
+        host = null,
+        welcome = null,
+        sessions = emptyList(),
+        titles = emptyMap(),
+        workspacePaths = emptySet(),
+        workspaces = emptyList(),
+        groups = emptyList(),
+        selectedSessionId = null,
+        conversation = emptyList(),
+        turns = emptyList(),
+        oldestSeq = null,
+        hasMore = false,
+        exhausted = false,
+        stats = null,
+        pending = null,
+        modelCatalog = null,
+        permissionCatalog = null,
+        modelChoice = emptyMap(),
+        newSessionModel = null,
+        problem = null,
+        reconnecting = false,
+        disconnectReason = null,
+        latencyMillis = null,
+        connectedAtMillis = null,
+        latencyHistory = emptyList(),
+        needsPairing = false,
+        pendingNameHostId = null,
+        statsError = null,
+        conversationError = null,
+        loadingConversation = false,
+        busy = false,
+        refreshing = false,
+        newestSeq = null,
+        isLocalNetwork = false,
+        lanScanning = false,
+        activity = null,
+        activityExpanded = false,
+        activityLoading = false,
+        activityLoadingOlder = false,
+        activityError = null,
+        attachments = emptyList(),
+        attachmentCapabilities = null,
+        attachmentBusy = false,
+        seenAt = emptyMap(),
+        liveTurn = null,
+        usageOverview = null,
+        usageLoading = false,
+        usageUpdatedAtMillis = null,
+        agentCatalog = AgentCatalog(),
+        localAgentActive = false,
+    )
 }
 
 /**
@@ -413,17 +553,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val activity = ActivityStore(application)
     private val indexStore: SessionIndexStore = FileSessionIndexStore(application)
     private val conversationCache = ConversationCache(application)
+    private val skillCache = FileAgentSkillStore(application)
+    private val stashFileStore = StashFileStore(File(application.filesDir, "MizarStash"))
+    private val stash = StashCoordinator(
+        store = stashFileStore,
+        sessionHeaders = { host ->
+            if (_state.value.serverSelection.isSelfHosted) {
+                emptyMap()
+            } else {
+                val accountId = _state.value.account.session?.profile?.id
+                val currentScope = _state.value.serverSelection.scope(accountId)
+                if (accountId == null || host.serverScope != currentScope) {
+                    emptyMap()
+                } else {
+                    AccountIdentity.headers(
+                        installId = accounts.installId,
+                        token = _state.value.account.session?.token,
+                        relayBaseUrl = host.baseUrl,
+                        accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
+                    )
+                }
+            }
+        },
+        note = ::note,
+        transport = OkHttpStashTransport(),
+    )
+    private val composerDrafts = SharedPreferencesComposerDraftStore(application)
     private val accounts: AccountStoring = EncryptedAccountStore(application)
     private val accountClient = AccountClient(
         baseUrl = BuildConfig.ACCOUNT_BASE_URL,
         appVersion = BuildConfig.VERSION_NAME,
     )
 
-    private val _state = MutableStateFlow(storedPreferences(activity))
+    private val _state = MutableStateFlow(storedPreferences(activity, activity))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     /** What the domain coordinators read and write app state through. */
     private val store = FlowStateStore(_state)
+
+    /** Host rows before stash-only inferred rows are merged into the sidebar. */
+    private var hostSessionRows: List<SessionRow> = emptyList()
+    /** The host whose disk-backed rows are currently allowed on screen. */
+    private var hostCacheScope: String? = null
 
     /** The settings switches; see [PreferencesCoordinator]. */
     private val preferences = PreferencesCoordinator(store, activity)
@@ -439,8 +610,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        dictation.close()
+        localEnhancementModel.close()
         LiveTurnCommands.install(null)
         LiveTurn.hide(getApplication())
+        monitor.stopConnectionWatch()
+        stopWatchers()
+        localAgent.close()
         super.onCleared()
     }
 
@@ -453,6 +629,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val ownership = LinkOwnership()
     /** Bumped per settings request, so a late answer cannot overwrite a newer one. */
     private var settingsRevision = 0L
+    private var localEnhancementJob: Job? = null
+    private var localEnhancementRevision = 0L
+    private var localEnhancementProbeJob: Job? = null
+    private var localEnhancementProbeRevision = 0L
     /** Last presence we reported, re-asserted after a reconnect. */
     // False until an activity says otherwise: a process restarted in the background by
     // the foreground service is *not* being watched, and defaulting to true made the app
@@ -510,35 +690,86 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val deviceModel: String
         get() = listOf(Build.MANUFACTURER, Build.MODEL).filter { it.isNotBlank() }.joinToString(" ")
 
+    private val isSelfHosted: Boolean get() = _state.value.isSelfHosted
+
     // ── launch, pairing, connection ──────────────────────────────────────────
 
     /** Load what is stored and connect to the most recent host. */
     fun start() {
         viewModelScope.launch {
-            loadAccount()
             // The first-run guide comes before anything else: it is what explains the
             // computer to a person holding a phone with no pairing code yet. An
             // upgrade replays it once when the build is newer than the stored one.
             val (guide, update) = onboardingShouldOpen()
             if (guide) _state.update { it.copy(onboardingOpen = true, onboardingUpdate = update) }
-            val hosts = credentials.loadAll().sortedBy { it.pairedAtMillis }
+            if (isSelfHosted) {
+                PushTokens.store(getApplication(), null)
+                _state.update { it.copy(account = AccountUiState(phase = AccountPhase.READY)) }
+            } else {
+                loadAccount()
+            }
+            val hosts = loadScopedHosts(migrateLegacy = true)
             val host = hosts.lastOrNull()
             // The account is a hard gate, so a signed-out phone does not dial: the
             // session list is kept on screen for after sign-in, and the gate owns the
             // window until then. Signing in redials through onAccountIdentityChanged().
-            if (_state.value.account.session == null) {
+            if (!isSelfHosted && _state.value.account.session == null) {
                 _state.update { it.copy(phase = Phase.UNPAIRED, hosts = hosts, host = host) }
                 return@launch
             }
             if (host == null) {
                 _state.update { it.copy(phase = Phase.UNPAIRED, hosts = emptyList()) }
-                publishLinkNotice(getApplication<Application>().getString(R.string.link_no_host))
+                if (isSelfHosted) {
+                    loadSelfHostedDesktops()
+                } else {
+                    publishLinkNotice(getApplication<Application>().getString(R.string.link_no_host))
+                }
                 return@launch
             }
             _state.update { it.copy(phase = Phase.CONNECTING, hosts = hosts, host = host) }
             publishLinkNotice(getApplication<Application>().getString(R.string.link_connecting))
             connect(host)
         }
+    }
+
+    /**
+     * Every stored host is scoped to exactly one server and account. Legacy
+     * unscoped pairings are adopted only when their relay origin proves the scope.
+     */
+    private suspend fun loadScopedHosts(migrateLegacy: Boolean = false): List<PairedHost> {
+        val selection = _state.value.serverSelection
+        val accountId = _state.value.account.session?.profile?.id
+        val migrated = mutableListOf<PairedHost>()
+        for (host in credentials.loadAll()) {
+            val assigned = if (host.serverScope != null) {
+                host
+            } else {
+                if (!migrateLegacy || (!selection.isSelfHosted && accountId == null)) {
+                    migrated += host
+                    continue
+                }
+                val inferred = ServerScope.inferLegacy(host, selection)
+                if (inferred == null) {
+                    migrated += host
+                    continue
+                }
+                val scoped = host.copy(serverScope = inferred)
+                val committed = runCatching {
+                    if (host.storageKey != scoped.storageKey) {
+                        indexStore.load(host.storageKey)?.let { index ->
+                            indexStore.save(index.copy(hostId = scoped.hostId, storageKey = scoped.storageKey))
+                        }
+                        conversationCache.moveHost(host.storageKey, scoped.storageKey)
+                        stashFileStore.move(host.storageKey, scoped.storageKey)
+                        activity.moveHostKeys(host.storageKey, scoped.storageKey)
+                    }
+                    credentials.save(scoped)
+                }.isSuccess
+                if (committed) scoped else host
+            }
+            migrated += assigned
+        }
+        return ServerScope.currentHosts(migrated, selection, accountId)
     }
 
     // ── account ──────────────────────────────────────────────────────────────
@@ -576,7 +807,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         },
         // The plan decides which relay the host's tunnel uses; a change asks the
         // host to move. Nothing else in the account domain touches the socket.
-        onPlanChanged = { ownership.current?.let { socket -> viewModelScope.launch { syncRelayTier(socket) } } },
+        onPlanChanged = {
+            if (!isSelfHosted) {
+                ownership.current?.let { socket -> viewModelScope.launch { syncRelayTier(socket) } }
+            }
+        },
+        onDeviceRemoved = ::onAccountDeviceRemoved,
         desktopsApi = accountClient,
     )
 
@@ -587,7 +823,189 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // arrives after the activity's first onStart. The identity callback covers a
         // sign-in but not this, so the announcement socket would stay shut for a
         // signed-in phone until the next foreground cycle without this line.
-        announcements.update(_state.value.account.session?.token, foregroundForAnnouncements)
+        if (!isSelfHosted) {
+            announcements.update(_state.value.account.session?.token, foregroundForAnnouncements)
+        }
+    }
+
+    /**
+     * Verify a server choice before persisting it.
+     *
+     * Official mode stays a switch back to the account service. Self-hosted mode
+     * must prove its HTTPS origin, tunnel protocol and optional PIN first.
+     */
+    fun verifyAndApplyServer(selection: ServerSelection) {
+        if (_state.value.serverVerifying) return
+        if (selection.mode == ServerMode.OFFICIAL) {
+            // Preserve the self-hosted origin and PIN so switching back is one tap,
+            // while official scoping ignores both.
+            viewModelScope.launch { applyServerSelection(selection.copy(mode = ServerMode.OFFICIAL)) }
+            return
+        }
+        val origin = selection.normalizedOrigin
+        if (origin == null) {
+            _state.update {
+                it.copy(
+                    serverReady = false,
+                    serverError = "Enter an HTTPS relay origin without a path.",
+                )
+            }
+            return
+        }
+        val checked = selection.copy(origin = origin, pin = selection.pin.trim())
+        _state.update { it.copy(serverReady = false, serverVerifying = true, serverError = null) }
+        viewModelScope.launch {
+            try {
+                ServerProbe.check(checked)
+                applyServerSelection(checked)
+            } catch (error: ServerProbeError) {
+                _state.update {
+                    it.copy(serverReady = false, serverVerifying = false, serverError = error.message)
+                }
+            } catch (error: Throwable) {
+                _state.update {
+                    it.copy(
+                        serverVerifying = false,
+                        serverReady = false,
+                        serverError = error.message ?: "The relay verification failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    /** An edited saved server is not the verified choice until it is checked again. */
+    fun serverDraftChanged(selection: ServerSelection) {
+        val saved = _state.value.serverSelection
+        val unchanged = selection.mode == saved.mode &&
+            selection.origin.trim() == saved.origin.trim() &&
+            selection.pin.trim() == saved.pin.trim()
+        _state.update {
+            it.copy(
+                serverReady = selection.mode == ServerMode.OFFICIAL ||
+                    (selection.mode == saved.mode && unchanged),
+                serverError = if (unchanged) it.serverError else null,
+            )
+        }
+    }
+
+    /**
+     * Switch scopes without deleting anything from either side.
+     *
+     * The live socket and every visible host cache belong to the old scope, so they
+     * are cleared before the new scope's credentials are read. Official credentials
+     * remain encrypted on disk while self-hosted mode runs without them.
+     */
+    private suspend fun applyServerSelection(selection: ServerSelection) {
+        if (_state.value.localAgentActive) leaveLocalAgent()
+        invalidateConnectionScope(unregisterPush = true, cancelVisibleScope = true)
+        liveTurn.hide()
+        announcements.clear()
+        surveys.close()
+        clearAttachments()
+
+        activity.setServerSelection(selection)
+        if (selection.isSelfHosted) PushTokens.store(getApplication(), null)
+        _state.update {
+            it.withoutHostScope().copy(
+                serverSelection = selection,
+                serverReady = true,
+                serverVerifying = false,
+                serverError = null,
+                phase = Phase.UNPAIRED,
+                host = null,
+                welcome = null,
+                hosts = emptyList(),
+                sessions = emptyList(),
+                groups = emptyList(),
+                titles = emptyMap(),
+                conversation = emptyList(),
+                turns = emptyList(),
+                stats = null,
+                selectedSessionId = null,
+                selfHostedDesktops = emptyList(),
+                selfHostedDesktopsError = null,
+                account = AccountUiState(phase = AccountPhase.READY),
+            )
+        }
+        if (!selection.isSelfHosted) loadAccount()
+        val hosts = loadScopedHosts()
+        val restored = hosts.lastOrNull()
+        _state.update {
+            it.copy(
+                hosts = hosts,
+                host = restored,
+                phase = if (restored == null) Phase.UNPAIRED else Phase.CONNECTING,
+            )
+        }
+        if (selection.isSelfHosted) loadSelfHostedDesktops()
+        if (restored != null) connect(restored)
+        note("server: switched to ${selection.mode.name.lowercase()}")
+    }
+
+    /** Read the computers online on the configured self-hosted relay. */
+    fun loadSelfHostedDesktops() {
+        val selection = _state.value.serverSelection
+        if (!selection.isSelfHosted || selection.normalizedOrigin == null) return
+        if (_state.value.selfHostedDesktopsLoading) return
+        _state.update {
+            it.copy(selfHostedDesktopsLoading = true, selfHostedDesktopsError = null)
+        }
+        val generation = ownership.currentEpoch
+        viewModelScope.launch {
+            try {
+                val desktops = SelfHostedDirectoryClient(selection).list()
+                if (ownership.currentEpoch != generation || _state.value.serverSelection != selection) {
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        selfHostedDesktops = desktops,
+                        selfHostedDesktopsLoading = false,
+                        selfHostedDesktopsError = null,
+                    )
+                }
+            } catch (error: ServerProbeError) {
+                if (ownership.currentEpoch != generation || _state.value.serverSelection != selection) {
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        selfHostedDesktopsLoading = false,
+                        selfHostedDesktopsError = error.message,
+                    )
+                }
+            } catch (error: Throwable) {
+                if (ownership.currentEpoch != generation || _state.value.serverSelection != selection) {
+                    return@launch
+                }
+                _state.update {
+                    it.copy(
+                        selfHostedDesktopsLoading = false,
+                        selfHostedDesktopsError = error.message ?: "The computer directory could not be read.",
+                    )
+                }
+            }
+        }
+    }
+
+    /** Pair one computer found in the self-hosted directory with its 8-character code. */
+    fun pairSelfHosted(desktop: SelfHostedDesktop, code: String, deviceName: String) {
+        val selection = _state.value.serverSelection
+        val origin = selection.normalizedOrigin
+        if (!selection.isSelfHosted || origin == null) return
+        val room = desktop.room.trim().trim('/')
+        if (room.isEmpty()) return
+        pair(
+            target = PairingTarget(
+                authority = null,
+                code = code,
+                hostName = desktop.name,
+                protocolVersion = 1,
+                baseUrl = "$origin/r/$room/",
+            ),
+            deviceName = deviceName,
+        )
     }
 
 
@@ -642,7 +1060,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun closeAccountScreen() = account.closeScreen()
 
     /** Read the account's computers for the account screen. */
-    fun loadAccountDesktops() = account.loadDesktops()
+    fun loadAccountDesktops() {
+        if (!isSelfHosted) account.loadDesktops()
+    }
 
     /**
      * Open a computer the account found, without a pairing code.
@@ -653,11 +1073,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * only travels over the account's TLS connection and is stored like a pairing's.
      */
     fun openAccountDesktop(desktop: me.shirazu.mizar.kit.account.AccountDesktop) {
+        if (isSelfHosted) return
         val session = _state.value.account.session ?: return
+        val selection = _state.value.serverSelection
         if (_state.value.account.desktopsLoading) return
         viewModelScope.launch {
+            val generation = invalidateConnectionScope(unregisterPush = true)
             _state.update {
-                it.copy(account = it.account.copy(desktopsLoading = true, desktopsError = null))
+                it.withoutHostScope().copy(
+                    phase = Phase.CONNECTING,
+                    account = it.account.copy(desktopsLoading = true, desktopsError = null),
+                )
             }
             try {
                 val connection = accountClient.connectToDesktop(
@@ -665,44 +1091,112 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     deviceId = desktop.deviceId,
                     engine = activity.agentEngine(),
                 )
+                val currentSession = _state.value.account.session
+                if (ownership.currentEpoch != generation ||
+                    currentSession?.token != session.token ||
+                    currentSession?.profile?.id != session.profile.id ||
+                    _state.value.serverSelection != selection
+                ) {
+                    return@launch
+                }
                 val base = me.shirazu.mizar.kit.account.relayRoomUrl(
                     BuildConfig.ACCOUNT_BASE_URL,
                     connection.room,
                 ) ?: throw IllegalStateException("the account service named a room this build cannot dial")
-                val paired = PairedHost(
-                    hostId = desktop.deviceId,
+                val serverScope = _state.value.serverSelection.scope(session.profile.id)
+                val existing = ServerScope.accountDesktopPairing(
+                    hosts = credentials.loadAll(),
+                    serverScope = serverScope,
+                    accountDesktopId = desktop.deviceId,
+                )
+                val pending = PairedHost(
+                    hostId = "",
                     hostName = desktop.name.ifBlank { desktop.model.ifBlank { desktop.deviceId } },
                     authority = null,
                     baseUrl = base.trimEnd('/'),
-                    deviceId = desktop.deviceId,
+                    deviceId = "",
                     deviceToken = connection.token,
+                    pairedAtMillis = existing?.pairedAtMillis ?: System.currentTimeMillis(),
+                    pairingId = existing?.pairingId ?: UUID.randomUUID().toString(),
+                    accountDesktopId = desktop.deviceId,
+                    serverScope = serverScope,
+                    label = existing?.label,
                 )
-                runCatching { credentials.save(paired) }
-                val hosts = credentials.loadAll().sortedBy { it.pairedAtMillis }
                 _state.update {
                     it.copy(
-                        hosts = hosts,
-                        host = paired,
+                        host = pending,
                         account = it.account.copy(desktopsLoading = false, screenOpen = false),
-                        selectedSessionId = null,
-                        sessions = emptyList(),
-                        groups = emptyList(),
-                        conversation = emptyList(),
-                        turns = emptyList(),
-                        stats = null,
                         phase = Phase.CONNECTING,
                     )
                 }
-                reconnect.cancel()
-                connect(paired)
+                connect(pending)
             } catch (error: Throwable) {
+                val currentSession = _state.value.account.session
+                if (ownership.currentEpoch != generation ||
+                    currentSession?.token != session.token ||
+                    currentSession?.profile?.id != session.profile.id ||
+                    _state.value.serverSelection != selection
+                ) {
+                    return@launch
+                }
                 _state.update {
                     it.copy(
+                        phase = Phase.UNPAIRED,
                         account = it.account.copy(
                             desktopsLoading = false,
                             desktopsError = messageOf(error, desktop.name),
                         ),
                     )
+                }
+            }
+        }
+    }
+
+    /** Remove another signed-in device; the current one leaves through logout. */
+    fun removeAccountDevice(deviceId: String) {
+        if (isSelfHosted) return
+        if (_state.value.host?.accountDesktopId == deviceId) {
+            invalidateConnectionScope(unregisterPush = true)
+            liveTurn.hide()
+            announcements.clear()
+            clearAttachments()
+            _state.update {
+                it.withoutHostScope().copy(phase = Phase.UNPAIRED)
+            }
+        }
+        account.removeDevice(deviceId)
+    }
+
+    /**
+     * A removed account computer cannot remain selected or paired in this account
+     * scope. Other servers' pairings with the same host id are untouched.
+     */
+    private fun onAccountDeviceRemoved(deviceId: String) {
+        viewModelScope.launch {
+            val current = _state.value.host
+            val open = current?.accountDesktopId == deviceId
+            if (open) {
+                invalidateConnectionScope(unregisterPush = true)
+                liveTurn.hide()
+            }
+            val matches = credentials.loadAll().filter {
+                it.accountDesktopId == deviceId &&
+                    it.serverScope == _state.value.serverSelection.scope(_state.value.account.profile?.id)
+            }
+            for (host in matches) {
+                AndroidPushNotifications.cancelScope(getApplication(), host.pushIdentity())
+                credentials.remove(host.storageKey)
+                indexStore.remove(host.storageKey)
+                stash.remove(host.storageKey)
+                conversationCache.removeHost(host.storageKey)
+                hostTools.forgetHost(host.storageKey)
+            }
+            val hosts = loadScopedHosts()
+            _state.update { current ->
+                if (open) {
+                    current.withoutHostScope().copy(hosts = hosts)
+                } else {
+                    current.copy(hosts = hosts)
                 }
             }
         }
@@ -717,150 +1211,416 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Open one of the files a turn handed over.
      *
-     * The host reads the bytes; this screen decides how to draw them. One slice is
-     * asked for, because a preview is a look and not a download: text says when it
-     * is only the first 256 KB, and an image that does not fit says so instead of
-     * pretending to be blank.
+     * The source is read in protocol slices into one request-scoped cache file.
+     * Text and DOCX display bounded excerpts, images decode from the file, and PDF
+     * keeps only a small window of lazily rendered pages in memory. Every update is
+     * fenced by the request id and by the live socket that supplied the bytes.
      */
     fun openFilePreview(path: String, name: String) {
+        val requestId = ++filePreviewGeneration
+        val previous = _state.value.filePreview.sourceFile
+        val hostId = _state.value.host?.hostId
+        val sessionId = _state.value.selectedSessionId
+        val socket = ownership.current
+        val epoch = ownership.currentEpoch
+        val kind = FilePreviewPolicy.kindOf(name)
         _state.update {
-            it.copy(filePreview = FilePreviewUiState(open = true, path = path, name = name, loading = true))
+            it.copy(
+                filePreview = FilePreviewUiState(
+                    open = true,
+                    requestId = requestId,
+                    sessionId = sessionId,
+                    hostId = hostId,
+                    path = path,
+                    name = name,
+                    kind = kind,
+                    loading = true,
+                ),
+            )
         }
-        val kind = kindOf(name)
-        if (kind == FileKind.OTHER) {
-            _state.update { it.copy(filePreview = it.filePreview.copy(loading = false, unsupported = true)) }
+        if (socket == null || sessionId == null) {
+            _state.update {
+                if (it.filePreview.requestId != requestId) it
+                else it.copy(filePreview = it.filePreview.copy(loading = false, failure = FilePreviewFailure.READ))
+            }
             return
         }
         viewModelScope.launch {
-            val socket = ownership.current
-            val sessionId = _state.value.selectedSessionId
-            val slice = if (socket == null || sessionId == null) {
-                null
-            } else {
-                runCatching {
-                    socket.call<me.shirazu.mizar.kit.FileSlice>(
-                        "file.read",
-                        payload(
-                            "sessionId" to jsonString(sessionId),
-                            "path" to jsonString(path),
-                            "offset" to me.shirazu.mizar.kit.jsonInt(0),
-                            "length" to me.shirazu.mizar.kit.jsonInt(me.shirazu.mizar.kit.FileSlice.MAX_SLICE_BYTES),
-                        ),
-                    )
-                }.onFailure { note("file.read failed: ${it.message}") }.getOrNull()
+            withContext(Dispatchers.IO) {
+                previous?.parentFile?.deleteRecursively()
             }
-            if (slice == null) {
-                _state.update { it.copy(filePreview = it.filePreview.copy(loading = false, failed = true)) }
-                return@launch
-            }
-            val bytes = slice.bytes()
-            if (kind == FileKind.PDF) {
-                // A PDF is rendered, not shown: the framework's renderer reads a file
-                // descriptor, so the slice is written to the cache first. A document
-                // that did not fit in one slice is not rendered at all -- half a PDF
-                // is not a preview of it.
-                val rendered = if (slice.eof) withContext(Dispatchers.IO) { renderPdf(bytes) } else null
+            val source = runCatching {
+                downloadFilePreview(socket, epoch, sessionId, path, name, requestId)
+            }.onFailure { note("file.read failed: ${it.message}") }.getOrNull()
+            if (source == null) {
                 _state.update {
-                    it.copy(
-                        filePreview = it.filePreview.copy(
-                            loading = false,
-                            byteSize = slice.byteSize,
-                            unsupported = rendered == null,
-                            pages = rendered?.pages ?: emptyList(),
-                            pageCount = rendered?.pageCount ?: 0,
-                        ),
-                    )
+                    if (it.filePreview.requestId == requestId) {
+                        it.copy(
+                            filePreview = it.filePreview.copy(
+                                loading = false,
+                                failure = FilePreviewFailure.READ,
+                            ),
+                        )
+                    } else {
+                        it
+                    }
                 }
                 return@launch
             }
+            if (_state.value.filePreview.requestId != requestId) {
+                source.file.parentFile?.deleteRecursively()
+                return@launch
+            }
+            val failure = source.failure
+            if (failure != null) {
+                source.file.parentFile?.deleteRecursively()
+                _state.update {
+                    if (it.filePreview.requestId == requestId) {
+                        it.copy(filePreview = it.filePreview.copy(loading = false, failure = failure))
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+            val file = source.file
+            if (kind == FilePreviewKind.PDF) {
+                val count = withContext(Dispatchers.IO) { pdfPageCount(file) }
+                if (count == null) {
+                    file.parentFile?.deleteRecursively()
+                    _state.update {
+                        if (it.filePreview.requestId == requestId) {
+                            it.copy(
+                                filePreview = it.filePreview.copy(
+                                    loading = false,
+                                    failure = FilePreviewFailure.PDF,
+                                ),
+                            )
+                        } else {
+                            it
+                        }
+                    }
+                    return@launch
+                }
+                _state.update {
+                    if (it.filePreview.requestId == requestId) {
+                        it.copy(
+                            filePreview = it.filePreview.copy(
+                                loading = false,
+                                sourceFile = file,
+                                byteSize = source.byteSize,
+                                pdfPageCount = count,
+                            ),
+                        )
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+
+            var text: String? = null
+            var truncated = false
+            var docxDocument: DocxDocument? = null
+            var docxFailure: FilePreviewFailure? = null
+            when (kind) {
+                FilePreviewKind.MARKDOWN, FilePreviewKind.TEXT -> {
+                    val prefix = withContext(Dispatchers.IO) {
+                        file.inputStream().use { input ->
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(16 * 1024)
+                            var remaining = FilePreviewPolicy.MAX_TEXT_PREVIEW_BYTES
+                            while (remaining > 0) {
+                                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                                if (read < 0) break
+                                output.write(buffer, 0, read)
+                                remaining -= read
+                            }
+                            output.toByteArray()
+                        }
+                    }
+                    text = String(prefix, Charsets.UTF_8)
+                    truncated = source.byteSize > prefix.size
+                }
+
+                FilePreviewKind.DOCX -> {
+                    when (val parsed = withContext(Dispatchers.IO) {
+                        runCatching { DocxPreview.render(file) }.getOrNull()
+                    }) {
+                        is DocxPreviewResult.Document -> docxDocument = parsed.value
+                        DocxPreviewResult.TooLarge -> docxFailure = FilePreviewFailure.TOO_LARGE
+                        DocxPreviewResult.Invalid,
+                        null,
+                        -> docxFailure = FilePreviewFailure.DOCX
+                    }
+                }
+
+                FilePreviewKind.IMAGE,
+                FilePreviewKind.OTHER,
+                FilePreviewKind.PDF,
+                -> Unit
+            }
             _state.update {
-                it.copy(
-                    filePreview = it.filePreview.copy(
-                        loading = false,
-                        byteSize = slice.byteSize,
-                        truncated = !slice.eof,
-                        text = if (kind == FileKind.TEXT) String(bytes, Charsets.UTF_8) else null,
-                        // An image larger than one slice would render as a corrupt
-                        // half-file; saying so is the honest answer.
-                        image = if (kind == FileKind.IMAGE && slice.eof) bytes else null,
-                        unsupported = kind == FileKind.IMAGE && !slice.eof,
-                    ),
-                )
+                if (it.filePreview.requestId == requestId) {
+                    it.copy(
+                        filePreview = it.filePreview.copy(
+                            loading = false,
+                            sourceFile = file,
+                            byteSize = source.byteSize,
+                            text = text,
+                            docxDocument = docxDocument,
+                            truncated = truncated,
+                            unsupported = kind == FilePreviewKind.OTHER,
+                            failure = docxFailure,
+                        ),
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+    }
+
+    fun retryFilePreview() {
+        val preview = _state.value.filePreview
+        if (preview.path.isNotBlank() && preview.name.isNotBlank()) {
+            openFilePreview(preview.path, preview.name)
+        }
+    }
+
+    fun closeFilePreview() {
+        filePreviewGeneration += 1
+        val source = _state.value.filePreview.sourceFile
+        _state.update { it.copy(filePreview = FilePreviewUiState()) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                source?.parentFile?.deleteRecursively()
             }
         }
     }
 
     /**
-     * Render the first pages of a PDF.
+     * Render one PDF page when its row reaches the viewport.
      *
-     * `PdfRenderer` wants a file descriptor, so the bytes go through the cache; the
-     * file is deleted as soon as the pages are drawn. Page count is capped because
-     * each page is a full-screen bitmap: a 200-page report would be a memory leak
-     * with a nice name.
-     *
-     * @param bytes - the document.
-     * @returns the pages and how many the document has, or `null` when it cannot be
-     *   opened as a PDF at all.
+     * The renderer and input descriptor are opened for this page only. At most a
+     * small window of bitmaps is retained, and a stale request cannot publish over
+     * another document.
      */
-    private fun renderPdf(bytes: ByteArray): RenderedPdf? {
-        val file = java.io.File(getApplication<Application>().cacheDir, "preview.pdf")
-        return try {
-            file.writeBytes(bytes)
-            android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
-                    val total = renderer.pageCount
-                    val pages = ArrayList<android.graphics.Bitmap>(minOf(total, PDF_PAGE_LIMIT))
-                    for (index in 0 until minOf(total, PDF_PAGE_LIMIT)) {
-                        renderer.openPage(index).use { page ->
-                            // A white sheet: a rendered page has transparent pixels
-                            // wherever the PDF does, and those read as holes on a dark
-                            // theme.
-                            val bitmap = android.graphics.Bitmap.createBitmap(
-                                page.width * PDF_SCALE,
-                                page.height * PDF_SCALE,
-                                android.graphics.Bitmap.Config.ARGB_8888,
-                            )
-                            bitmap.eraseColor(android.graphics.Color.WHITE)
-                            page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            pages += bitmap
-                        }
-                    }
-                    RenderedPdf(pages, total)
+    fun loadPdfPage(pageIndex: Int) {
+        val preview = _state.value.filePreview
+        val file = preview.sourceFile ?: return
+        if (!preview.open ||
+            preview.kind != FilePreviewKind.PDF ||
+            pageIndex !in 0 until preview.pdfPageCount ||
+            pageIndex in preview.pdfPages ||
+            pageIndex in preview.pdfLoadingPages ||
+            pageIndex in preview.pdfFailedPages
+        ) {
+            return
+        }
+        val requestId = preview.requestId
+        _state.update {
+            if (it.filePreview.requestId == requestId) {
+                it.copy(filePreview = it.filePreview.copy(pdfLoadingPages = it.filePreview.pdfLoadingPages + pageIndex))
+            } else {
+                it
+            }
+        }
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                runCatching { renderPdfPage(file, pageIndex) }.onFailure {
+                    note("pdf page $pageIndex failed: ${it.message}")
+                }.getOrNull()
+            }
+            _state.update {
+                if (it.filePreview.requestId != requestId) return@update it
+                val current = it.filePreview
+                val loading = current.pdfLoadingPages - pageIndex
+                if (bitmap == null) {
+                    it.copy(
+                        filePreview = current.copy(
+                            pdfLoadingPages = loading,
+                            pdfFailedPages = current.pdfFailedPages + pageIndex,
+                        ),
+                    )
+                } else {
+                    val retained = (current.pdfPages + (pageIndex to bitmap))
+                        .entries
+                        .sortedBy { entry -> kotlin.math.abs(entry.key - pageIndex) }
+                        .take(FilePreviewPolicy.MAX_PDF_LOADED_PAGES)
+                        .associate { entry -> entry.key to entry.value }
+                    it.copy(
+                        filePreview = current.copy(
+                            pdfLoadingPages = loading,
+                            pdfPages = retained,
+                        ),
+                    )
                 }
             }
+        }
+    }
+
+    /**
+     * Materialize a fresh FileProvider-readable copy and return the system chooser.
+     *
+     * The permission-bearing intent is created here so the UI cannot accidentally
+     * grant access to the private preview source. Each share gets a new directory
+     * under the one FileProvider export root.
+     */
+    fun prepareFilePreviewShare(onReady: (Intent) -> Unit) {
+        val preview = _state.value.filePreview
+        val source = preview.sourceFile
+        if (!preview.open || source == null || !source.isFile) {
+            _state.update {
+                it.copy(filePreview = it.filePreview.copy(sharing = false, shareFailure = true))
+            }
+            return
+        }
+        val requestId = preview.requestId
+        _state.update {
+            if (it.filePreview.requestId == requestId) {
+                it.copy(filePreview = it.filePreview.copy(sharing = true, shareFailure = false))
+            } else {
+                it
+            }
+        }
+        viewModelScope.launch {
+            val intent = withContext(Dispatchers.IO) { createPreviewShareIntent(preview, source) }
+            if (_state.value.filePreview.requestId != requestId) return@launch
+            _state.update {
+                it.copy(
+                    filePreview = it.filePreview.copy(
+                        sharing = false,
+                        shareFailure = intent == null,
+                    ),
+                )
+            }
+            if (intent != null) onReady(intent)
+        }
+    }
+
+    fun reportFilePreviewShareFailure() {
+        _state.update {
+            it.copy(filePreview = it.filePreview.copy(sharing = false, shareFailure = true))
+        }
+    }
+
+    private var filePreviewGeneration = 0L
+
+    private class DownloadedPreview(
+        val file: File,
+        val byteSize: Long,
+        val failure: FilePreviewFailure? = null,
+    )
+
+    private suspend fun downloadFilePreview(
+        socket: me.shirazu.mizar.kit.MizarConnection,
+        epoch: Int,
+        sessionId: String,
+        path: String,
+        name: String,
+        requestId: Long,
+    ): DownloadedPreview {
+        val directory = File(getApplication<Application>().cacheDir, "file-previews/$requestId")
+        val file = File(directory, FilePreviewPolicy.safeShareName(name))
+        val prepared = withContext(Dispatchers.IO) { directory.exists() || directory.mkdirs() }
+        if (!prepared) {
+            return DownloadedPreview(file, 0, FilePreviewFailure.CACHE)
+        }
+        var offset = 0L
+        var byteSize = 0L
+        var output: java.io.OutputStream? = null
+        try {
+            output = withContext(Dispatchers.IO) { file.outputStream().buffered() }
+            while (true) {
+                if (!ownership.isCurrent(epoch) || ownership.current !== socket) {
+                    throw IOException("preview connection changed")
+                }
+                val slice = socket.readFileSlice(sessionId, path, offset = offset)
+                if (offset == 0L && slice.byteSize > FilePreviewPolicy.MAX_SOURCE_BYTES) {
+                    withContext(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+                    return DownloadedPreview(file, slice.byteSize, FilePreviewFailure.TOO_LARGE)
+                }
+                byteSize = slice.byteSize
+                val bytes = slice.bytes()
+                if (bytes.isEmpty() && !slice.eof) {
+                    throw IOException("empty file slice")
+                }
+                if (offset + bytes.size > FilePreviewPolicy.MAX_SOURCE_BYTES) {
+                    withContext(Dispatchers.IO) { file.parentFile?.deleteRecursively() }
+                    return DownloadedPreview(file, byteSize, FilePreviewFailure.TOO_LARGE)
+                }
+                withContext(Dispatchers.IO) {
+                    output!!.write(bytes)
+                }
+                offset += bytes.size
+                if (slice.eof) break
+            }
+            withContext(Dispatchers.IO) { output?.close() }
+            output = null
+            return DownloadedPreview(file, byteSize)
         } catch (error: Throwable) {
-            note("pdf render failed: ${error.message}")
-            null
-        } finally {
-            file.delete()
+            withContext(Dispatchers.IO) {
+                runCatching { output?.close() }
+                file.parentFile?.deleteRecursively()
+            }
+            throw error
         }
     }
 
-    private class RenderedPdf(val pages: List<android.graphics.Bitmap>, val pageCount: Int)
-
-    /** How many pages a preview renders. */
-    private val PDF_PAGE_LIMIT = 5
-
-    /** Rendered at 1.5x so text is legible without a zoom control. */
-    private val PDF_SCALE = 2
-
-    /** How this screen can draw a file, decided by its extension. */
-    private enum class FileKind { TEXT, IMAGE, PDF, OTHER }
-
-    private fun kindOf(name: String): FileKind {
-        val extension = name.substringAfterLast('.', "").lowercase()
-        return when (extension) {
-            "md", "markdown", "txt", "log", "json", "yaml", "yml", "toml", "ini", "csv",
-            "kt", "kts", "java", "py", "ts", "tsx", "js", "jsx", "css", "html", "xml",
-            "sh", "bat", "ps1", "sql", "gradle", "properties",
-            -> FileKind.TEXT
-            "png", "jpg", "jpeg", "webp", "gif", "bmp",
-            -> FileKind.IMAGE
-            "pdf",
-            -> FileKind.PDF
-            else -> FileKind.OTHER
+    private fun pdfPageCount(file: File): Int? = runCatching {
+        android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            android.graphics.pdf.PdfRenderer(descriptor).use { it.pageCount }
         }
-    }
+    }.getOrNull()
+
+    private fun renderPdfPage(file: File, pageIndex: Int): android.graphics.Bitmap? =
+        android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+            android.graphics.pdf.PdfRenderer(descriptor).use { renderer ->
+                renderer.openPage(pageIndex).use { page ->
+                    val basePixels = page.width.toLong() * page.height.toLong()
+                    val scale = minOf(
+                        2.0,
+                        runCatching {
+                            kotlin.math.sqrt(FilePreviewPolicy.MAX_PDF_PIXELS.toDouble() / basePixels.toDouble())
+                        }.getOrDefault(1.0),
+                    ).coerceAtLeast(0.1)
+                    val width = (page.width * scale).toInt().coerceAtLeast(1)
+                    val height = (page.height * scale).toInt().coerceAtLeast(1)
+                    val bitmap = android.graphics.Bitmap.createBitmap(
+                        width,
+                        height,
+                        android.graphics.Bitmap.Config.ARGB_8888,
+                    )
+                    bitmap.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                }
+            }
+        }
+
+    private fun createPreviewShareIntent(preview: FilePreviewUiState, source: File): Intent? = runCatching {
+        val exportRoot = File(getApplication<Application>().cacheDir, "exports/shares")
+        exportRoot.mkdirs()
+        val directory = File(exportRoot, UUID.randomUUID().toString()).apply { mkdirs() }
+        val copy = File(directory, FilePreviewPolicy.safeShareName(preview.name.ifBlank { preview.path }))
+        source.copyTo(copy, overwrite = false)
+        val uri = FileProvider.getUriForFile(
+            getApplication(),
+            "${BuildConfig.APPLICATION_ID}.fileprovider",
+            copy,
+        )
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = FilePreviewPolicy.mediaType(copy.name)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(getApplication<Application>().contentResolver, copy.name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        Intent.createChooser(send, getApplication<Application>().getString(R.string.file_preview_share)).apply {
+            clipData = send.clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }.getOrNull()
 
     // ── password reset, sign-in, invite ──────────────────────────────────────
 
@@ -899,21 +1659,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteAccount() = account.delete()
 
-    /**
-     * Redial with the new identity headers.
-     *
-     * The relay reads them once, at the upgrade, so signing in or out cannot be
-     * patched onto a live socket.
-     */
-    private fun reconnectForIdentity() {
-        val host = _state.value.host ?: return
-        viewModelScope.launch { connect(host) }
-    }
-
     /** Whether the account store has finished reading the stored session. */
     private fun sessionDecided(): Boolean =
         _state.value.account.phase != AccountPhase.IDLE &&
             _state.value.account.phase != AccountPhase.LOADING
+
+    /** Redial after a socket-level setting changes, such as the selected agent. */
+    private fun reconnectForIdentity() {
+        val host = _state.value.host ?: return
+        viewModelScope.launch { connect(host) }
+    }
 
     /**
      * What a changed account session means for the connection.
@@ -926,19 +1681,48 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun onAccountIdentityChanged() {
         val session = _state.value.account.session
         if (session != null) {
-            reconnectForIdentity()
+            viewModelScope.launch {
+                // A new account means a new namespace. Never adopt the previous
+                // account's live socket or its visible host list.
+                announcements.clear()
+                surveys.close()
+                clearAttachments()
+                invalidateConnectionScope(unregisterPush = true, cancelVisibleScope = true)
+                _state.update { it.withoutHostScope().copy(phase = Phase.CONNECTING) }
+                val hosts = loadScopedHosts()
+                val current = _state.value.host?.takeIf { host ->
+                    hosts.any { it.storageKey == host.storageKey }
+                }
+                _state.update {
+                    it.withoutHostScope().copy(
+                        hosts = hosts,
+                        host = current,
+                        phase = if (current == null) Phase.UNPAIRED else Phase.CONNECTING,
+                        selectedSessionId = null,
+                        sessions = emptyList(),
+                        groups = emptyList(),
+                        titles = emptyMap(),
+                        conversation = emptyList(),
+                        turns = emptyList(),
+                        stats = null,
+                    )
+                }
+                if (current != null) connect(current)
+            }
             return
         }
         viewModelScope.launch {
             if (_state.value.localAgentActive) leaveLocalAgent()
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
+            invalidateConnectionScope(unregisterPush = true, cancelVisibleScope = true)
             liveTurn.hide()
+            announcements.clear()
+            clearAttachments()
             _state.update {
-                it.copy(
+                it.withoutHostScope().copy(
                     phase = Phase.UNPAIRED,
                     problem = null,
+                    host = null,
+                    hosts = emptyList(),
                     selectedSessionId = null,
                     sessions = emptyList(),
                     conversation = emptyList(),
@@ -946,6 +1730,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     stats = null,
                 )
             }
+            composerInput.open(null)
         }
     }
 
@@ -962,23 +1747,49 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // account gate exists to prevent. A deep link that arrives on the gate is
         // therefore ignored rather than queued -- the operator can scan again after
         // signing in.
-        if (_state.value.account.session == null) {
+        val selection = _state.value.serverSelection
+        if (!selection.isSelfHosted && _state.value.account.session == null) {
             note("pairing ignored: sign in first")
             return
         }
+        if (selection.isSelfHosted) {
+            val configured = selection.normalizedOrigin
+            val offered = target.baseUrl?.let(ServerScope::origin)
+            if (configured == null || offered != configured) {
+                _state.update {
+                    it.copy(
+                        phase = Phase.FAILED,
+                        problem = "This pairing code belongs to a different relay. Choose that server in Settings first.",
+                    )
+                }
+                return
+            }
+        }
+        val accountId = _state.value.account.session?.profile?.id
+        val generation = invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            _state.update { it.copy(phase = Phase.CONNECTING, problem = null, pairingStage = PairingStage.PAIRING) }
+            _state.update {
+                it.withoutHostScope().copy(
+                    phase = Phase.CONNECTING,
+                    problem = null,
+                    pairingStage = PairingStage.PAIRING,
+                )
+            }
             // Relay attempts carry the install's identity: pairing is the first
             // request a fresh install makes, and the one the relay meters. A
             // direct attempt gets none of this -- see PairingClient.
             val client = PairingClient(
                 appVersion = appVersion,
-                relayHeaders = AccountIdentity.headers(
-                    installId = accounts.installId,
-                    token = _state.value.account.session?.token,
-                    relayBaseUrl = target.baseUrl,
-                    accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
-                ),
+                relayHeaders = if (selection.isSelfHosted) {
+                    emptyMap()
+                } else {
+                    AccountIdentity.headers(
+                        installId = accounts.installId,
+                        token = _state.value.account.session?.token,
+                        relayBaseUrl = target.baseUrl,
+                        accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
+                    )
+                },
             )
             try {
                 // The QR carries a direct address and a relay; a phone that cannot
@@ -990,12 +1801,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     authority = target.authority,
                     baseUrl = target.baseUrl,
                 )
-                val paired = outcome.host
+                if (ownership.currentEpoch != generation ||
+                    _state.value.serverSelection != selection ||
+                    _state.value.account.session?.profile?.id != accountId
+                ) {
+                    return@launch
+                }
+                val serverScope = selection.scope(accountId)
+                val existing = ServerScope.manualPairing(
+                    hosts = credentials.loadAll(),
+                    serverScope = serverScope,
+                    hostId = outcome.host.hostId,
+                    deviceId = outcome.host.deviceId,
+                )
+                val paired = outcome.host.copy(
+                    serverScope = serverScope,
+                    pairedAtMillis = existing?.pairedAtMillis ?: outcome.host.pairedAtMillis,
+                    pairingId = existing?.pairingId ?: UUID.randomUUID().toString(),
+                    label = existing?.label ?: outcome.host.label,
+                )
                 note("paired over ${outcome.route.label}")
                 credentials.save(paired)
-                val hosts = credentials.loadAll().sortedBy { it.pairedAtMillis }
+                if (ownership.currentEpoch != generation ||
+                    _state.value.serverSelection != selection ||
+                    _state.value.account.session?.profile?.id != accountId
+                ) {
+                    return@launch
+                }
+                val hosts = loadScopedHosts()
+                clearAttachments()
                 _state.update {
-                    it.copy(hosts = hosts, host = paired, pendingNameHostId = paired.hostId, pairingStage = PairingStage.SYNCING)
+                    it.withoutHostScope().copy(
+                        hosts = hosts,
+                        host = paired,
+                        phase = Phase.CONNECTING,
+                        pendingNameHostId = paired.hostId,
+                        pairingStage = PairingStage.SYNCING,
+                    )
                 }
                 // Start on the route that just answered, so the first connect does
                 // not spend the other route's timeout before it.
@@ -1004,6 +1846,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // One line per route: "pairing failed" and "the relay refused the
                 // code" are the same screen and different problems.
                 if (error is PairingFailure) error.lines().forEach { note("pair route $it") }
+                if (ownership.currentEpoch != generation ||
+                    _state.value.serverSelection != selection ||
+                    _state.value.account.session?.profile?.id != accountId
+                ) {
+                    return@launch
+                }
                 val cause = (error as? PairingFailure)?.finalError ?: error
                 _state.update {
                     it.copy(
@@ -1031,6 +1879,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
+    /**
+     * Invalidate every old dial and publication before closing its owner.
+     *
+     * Account/server/host transitions must not wait for a relay call. When requested,
+     * `push.unregister` gets a short best-effort window on the detached socket and the
+     * socket is closed in `finally` either way.
+     */
+    private fun invalidateConnectionScope(
+        unregisterPush: Boolean,
+        cancelReconnect: Boolean = true,
+        cancelVisibleScope: Boolean = false,
+    ): Int {
+        if (cancelReconnect) reconnect.cancel()
+        if (unregisterPush) {
+            val identities = if (cancelVisibleScope) {
+                _state.value.hosts + listOfNotNull(_state.value.host)
+            } else {
+                listOfNotNull(_state.value.host)
+            }
+            identities
+                .distinctBy { it.storageKey }
+                .forEach { host ->
+                    AndroidPushNotifications.cancelScope(getApplication(), host.pushIdentity())
+                }
+        }
+        val previous = ownership.current
+        val generation = ownership.invalidate()
+        stopWatchers()
+        ownership.release(previous)
+        hostTools.onDisconnected()
+        if (previous != null) {
+            if (unregisterPush) {
+                viewModelScope.launch {
+                    try {
+                        withTimeoutOrNull(3_000L) {
+                            runCatching { previous.call<AcceptanceResult>("push.unregister") }
+                        }
+                    } finally {
+                        previous.disconnect()
+                    }
+                }
+            } else {
+                viewModelScope.launch { previous.disconnect() }
+            }
+        }
+        return generation
+    }
+
+    private fun hostBelongsCurrentScope(host: PairedHost): Boolean = ServerScope.currentHosts(
+        hosts = listOf(host),
+        selection = _state.value.serverSelection,
+        accountId = _state.value.account.session?.profile?.id,
+    ).size == 1
+
     private suspend fun connect(host: PairedHost, preferred: PairingRoute? = null, warm: Boolean = false) {
         // A dial is for a computer. While the phone's own kernel is the host, a
         // reconnect that was already in flight must not take the screen back to the
@@ -1041,14 +1943,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // client, so every dial path (launch, reconnect, LAN switch, identity change)
         // asks this one question. The account store's own load decides; a phone whose
         // session is still being read is not "signed out", it is "not decided yet".
-        if (!sessionDecided() || _state.value.account.session == null) return
-        stopWatchers()
-        ownership.current?.disconnect()
-        ownership.release()
+        if (!isSelfHosted && (!sessionDecided() || _state.value.account.session == null)) return
+        val generation = invalidateConnectionScope(
+            unregisterPush = false,
+            cancelReconnect = false,
+        )
+        if (_state.value.host?.storageKey != host.storageKey) {
+            clearAttachments()
+            _state.update {
+                it.withoutHostScope().copy(host = host, phase = Phase.CONNECTING)
+            }
+        }
 
+        if (hostCacheScope != host.storageKey) {
+            hostCacheScope = host.storageKey
+            hostSessionRows = emptyList()
+            _state.update {
+                it.copy(
+                    sessions = emptyList(),
+                    titles = emptyMap(),
+                    workspacePaths = emptySet(),
+                    workspaces = emptyList(),
+                    groups = emptyList(),
+                    selectedSessionId = null,
+                    conversation = emptyList(),
+                    turns = emptyList(),
+                    stats = null,
+                )
+            }
+        }
         // The stored list first: a phone with no network still shows what it knows.
-        index.restore(host.hostId)
-
+        index.restore(host.storageKey)
+        hostSessionRows = _state.value.sessions
         // The route that just answered goes first; the other stays behind it.
         val endpoints = when (preferred) {
             is PairingRoute.Relay -> host.endpoints.sortedBy { it !is MizarConnection.Endpoint.Relay }
@@ -1060,7 +1986,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // not by who failed last. All of that lives in RouteRace.
         when (val outcome = routes.race(endpoints) { endpoint -> dial(host, endpoint) }) {
             is RouteOutcome.Won ->
-                adoptConnection(host, outcome.endpoint, outcome.value.first, outcome.value.second, warm)
+                adoptConnection(
+                    host = host,
+                    endpoint = outcome.endpoint,
+                    candidate = outcome.value.first,
+                    welcome = outcome.value.second,
+                    warm = warm,
+                    generation = generation,
+                )
 
             is RouteOutcome.Lost -> {
                 val address = host.authority ?: host.baseUrl
@@ -1085,6 +2018,42 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun pullStash(host: PairedHost) {
+        val known = hostSessionRows.mapTo(HashSet()) { it.sessionId }
+        val result = stash.pull(host, known) ?: return
+        when (result.deferred) {
+            StashDeferredReason.CREDENTIAL_UNAVAILABLE ->
+                note("stash: current pairing credential is unavailable; relay letters kept")
+
+            StashDeferredReason.CRYPTO_UNAVAILABLE ->
+                note("stash: ChaCha20-Poly1305 provider unavailable; capability was withheld")
+
+            StashDeferredReason.PERSISTENCE_FAILURE ->
+                note("stash: local commit failed; relay letters kept for retry")
+
+            StashDeferredReason.NETWORK_TEMPORARY -> Unit
+            null -> Unit
+        }
+        result.state?.let { state -> publishStashState(host.storageKey, state) }
+        val selected = _state.value.selectedSessionId
+        if (selected != null && _state.value.host?.storageKey == host.storageKey) {
+            conversation.applyStashRestore(selected)
+        }
+    }
+
+    private fun publishStashState(storageKey: String, state: StashCacheState) {
+        if (_state.value.host?.storageKey != storageKey) return
+        val rows = hostSessionRows.ifEmpty { _state.value.sessions }
+        val inferredTitles = StashCache.overlays(state).associate { it.sessionId to it.title }
+        _state.update {
+            it.copy(
+                sessions = StashCache.mergedSessions(rows, state),
+                titles = it.titles + inferredTitles,
+            )
+        }
+        index.regroup()
+    }
+
     /**
      * One route's attempt: build the connection, complete the handshake.
      *
@@ -1096,12 +2065,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         host: PairedHost,
         endpoint: MizarConnection.Endpoint,
     ): Pair<MizarConnection, ServerFrame.Welcome> {
-        val identityHeaders = AccountIdentity.headers(
-            installId = accounts.installId,
-            token = _state.value.account.session?.token,
-            relayBaseUrl = host.baseUrl,
-            accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
-        )
+        val identityHeaders = if (isSelfHosted) {
+            emptyMap()
+        } else {
+            AccountIdentity.headers(
+                installId = accounts.installId,
+                token = _state.value.account.session?.token,
+                relayBaseUrl = host.baseUrl,
+                accountBaseUrl = BuildConfig.ACCOUNT_BASE_URL,
+            )
+        }
         val candidate = MizarConnection(
             host.configurationFor(
                 endpoint,
@@ -1139,7 +2112,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         candidate: MizarConnection,
         welcome: ServerFrame.Welcome,
         warm: Boolean,
+        generation: Int,
+        requireScope: Boolean = true,
     ) {
+        if (!ownership.isCurrent(generation) ||
+            (requireScope && (
+                !hostBelongsCurrentScope(host) ||
+                    _state.value.host?.storageKey != host.storageKey
+                ))
+        ) {
+            candidate.disconnect()
+            return
+        }
+        val boundHost = if (host.accountDesktopId != null) {
+            if (welcome.hostId.isBlank() || welcome.deviceId.isNullOrBlank()) {
+                candidate.disconnect()
+                note("account desktop refused: welcome did not identify a host and device")
+                return
+            }
+            host.copy(hostId = welcome.hostId, deviceId = welcome.deviceId)
+        } else {
+            host
+        }
+        if (requireScope && !hostBelongsCurrentScope(boundHost)) {
+            candidate.disconnect()
+            return
+        }
+        val hosts = if (requireScope) {
+            credentials.save(boundHost)
+            loadScopedHosts().filterNot { it.storageKey == boundHost.storageKey } + boundHost
+        } else {
+            _state.value.hosts
+        }
         val plan = AdoptionPlan.of(
             warm = warm,
             relayed = endpoint !is MizarConnection.Endpoint.Direct,
@@ -1148,13 +2152,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // The order is the point: the socket is live before anything reads it, the screen
         // is told before the index is read, and push is last because it is the only step
         // that waits on the account.
-        becomeLive(host, endpoint, candidate, welcome, plan)
+        if (!becomeLive(boundHost, endpoint, candidate, welcome, plan, generation, requireScope)) {
+            candidate.disconnect()
+            return
+        }
+        _state.update { it.copy(hosts = hosts.sortedBy(PairedHost::pairedAtMillis)) }
+        if (requireScope) {
+            runCatching { stash.restore(boundHost) }.getOrNull()?.let { state ->
+                publishStashState(boundHost.storageKey, state)
+            }
+            viewModelScope.launch { pullStash(boundHost) }
+        }
         // The notice says who we are talking to and how far away it is; the distance
         // arrives with the first poll, a second from now.
-        publishLinkNotice(linkConnectedText(host, _state.value.latencyMillis))
+        publishLinkNotice(linkConnectedText(boundHost, _state.value.latencyMillis))
         startWatchers(candidate)
         startStateChannel(candidate)
-        watchConnection(candidate, host)
+        watchConnection(candidate, boundHost)
         note("connected to $endpoint")
         // What this computer serves, and the usage history the home page charts. Both
         // are best effort: an older host answers NOT_IMPLEMENTED and the screens hide
@@ -1166,7 +2180,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // computer no longer has.
         loadCatalogs(force = true)
         if (plan.warmsTheIndex) warmTheIndex() else refreshSessions()
-        registerPush(candidate)
+        if (!isSelfHosted) registerPush(candidate)
         // A relay socket is the fallback, not the goal: when the operator asked for
         // LAN-first, look for the computer's own addresses now that a socket exists to
         // ask `host.info` over.
@@ -1174,7 +2188,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A paid account's tunnel belongs on the account relay, and the host has no
         // account identity: the phone is the only side that knows the plan. Skipped by
         // hosts that predate relay tiers.
-        if (plan.syncsRelayTier) viewModelScope.launch { syncRelayTier(candidate) }
+        if (!isSelfHosted && plan.syncsRelayTier) {
+            viewModelScope.launch { syncRelayTier(candidate) }
+        }
     }
 
     /** Make the new socket the live one, and put the screen where the plan says. */
@@ -1184,7 +2200,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         candidate: MizarConnection,
         welcome: ServerFrame.Welcome,
         plan: AdoptionPlan,
-    ) {
+        generation: Int,
+        requireScope: Boolean,
+    ): Boolean {
+        if (!ownership.isCurrent(generation) ||
+            (requireScope && (
+                !hostBelongsCurrentScope(host) ||
+                    _state.value.host?.storageKey != host.storageKey
+                ))
+        ) {
+            return false
+        }
         ownership.adopt(candidate)
         _state.update {
             it.copy(
@@ -1195,12 +2221,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 needsPairing = false,
                 pairingStage = plan.pairingStage,
                 offlineBrowser = false,
-                seenAt = activity.seenAt(host.hostId),
+                seenAt = activity.seenAt(host.storageKey),
                 isLocalNetwork = endpoint is MizarConnection.Endpoint.Direct,
                 connectedAtMillis = System.currentTimeMillis(),
                 latencyHistory = emptyList(),
             )
         }
+        if (_state.value.localAgentActive) hostTools.onDisconnected() else hostTools.onConnected()
+        return true
     }
 
     /**
@@ -1307,7 +2335,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             socket = SocketMonitor(socket),
             // A replaced socket failing later is old news, and two loops would fight.
             isLive = { ownership.owns(socket) },
-            onFailed = { message -> beginReconnect(host, message) },
+            onFailed = { message ->
+                hostTools.onDisconnected()
+                beginReconnect(host, message)
+            },
         )
     }
 
@@ -1336,7 +2367,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // an ordinary dial, and the product promise is foreground-only. A reconnect
         // that slipped through here would also silently swap the screen back to the
         // computer the operator just left.
-        if (_state.value.localAgentActive) return
+        if (_state.value.localAgentActive) {
+            onLocalKernelLost(reason)
+            return
+        }
         reconnect.begin(host, reason)
     }
 
@@ -1349,7 +2383,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val notifier = NotificationCoordinator(
         store = store,
-        baseline = activity,
+        baseline = object : me.shirazu.dshmizar.domain.RunningBaseline {
+            private fun key(): String? = _state.value.host?.storageKey
+
+            override fun runningSession(hostId: String, sessionId: String): Boolean =
+                key()?.let { activity.runningSession(it, sessionId) } == true
+
+            override fun setRunningSession(hostId: String, sessionId: String, running: Boolean) {
+                key()?.let { activity.setRunningSession(it, sessionId, running) }
+            }
+        },
         text = strings,
         note = ::note,
         quietHours = { activity.quietHours() },
@@ -1482,24 +2525,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * one machine's conversations under another machine's name.
      */
     fun openHost(hostId: String) {
-        reconnect.cancel()
+        invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            val host = credentials.loadAll().firstOrNull { it.hostId == hostId } ?: return@launch
+            val host = credentials.loadAll().firstOrNull { it.storageKey == hostId } ?: return@launch
             _state.update {
-                it.copy(
+                it.withoutHostScope().copy(
                     host = host,
                     phase = Phase.CONNECTING,
-                    selectedSessionId = null,
-                    sessions = emptyList(),
-                    groups = emptyList(),
-                    titles = emptyMap(),
-                    conversation = emptyList(),
-                    turns = emptyList(),
-                    stats = null,
-                    problem = null,
-                    pendingNameHostId = null,
                 )
             }
+            composerInput.open(null)
             connect(host)
         }
     }
@@ -1510,15 +2545,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun renameHost(hostId: String, label: String?) {
         viewModelScope.launch {
-            val current = credentials.loadAll().firstOrNull { it.hostId == hostId } ?: return@launch
+            val current = credentials.loadAll().firstOrNull { it.storageKey == hostId } ?: return@launch
             val renamed = current.renamed(to = label)
             credentials.save(renamed)
-            val hosts = credentials.loadAll().sortedBy { it.pairedAtMillis }
+            val hosts = loadScopedHosts()
             _state.update {
                 it.copy(
                     hosts = hosts,
-                    host = if (it.host?.hostId == hostId) renamed else it.host,
-                    pendingNameHostId = if (it.pendingNameHostId == hostId) null else it.pendingNameHostId,
+                    host = if (it.host?.storageKey == hostId) renamed else it.host,
+                    pendingNameHostId = if (it.pendingNameHostId == current.hostId) null else it.pendingNameHostId,
                 )
             }
         }
@@ -1536,35 +2571,40 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * that is not yet a client of anything.
      */
     fun startPairing() {
-        reconnect.cancel()
+        invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
+            clearAttachments()
+            hostTools.onDisconnected()
             _state.update {
-                it.copy(phase = Phase.UNPAIRED, problem = null, needsPairing = false, selectedSessionId = null)
+                it.withoutHostScope()
             }
+            composerInput.open(null)
         }
     }
 
     /** Forget one Mac, here and at the relay. */
     fun forget(hostId: String) {
         viewModelScope.launch {
-            val wasOpen = _state.value.host?.hostId == hostId
+            val target = credentials.loadAll().firstOrNull { it.storageKey == hostId }
+            val wasOpen = _state.value.host?.storageKey == hostId
             if (wasOpen) {
-                reconnect.cancel()
-                runCatching { ownership.current?.call<AcceptanceResult>("push.unregister") }
-                stopWatchers()
-                ownership.current?.disconnect()
-                ownership.release()
+                invalidateConnectionScope(unregisterPush = true)
+            } else if (target != null) {
+                AndroidPushNotifications.cancelScope(getApplication(), target.pushIdentity())
             }
             credentials.remove(hostId)
             indexStore.remove(hostId)
-            val hosts = credentials.loadAll().sortedBy { it.pairedAtMillis }
+            stash.remove(hostId)
+            hostTools.forgetHost(hostId)
+            val hosts = loadScopedHosts()
             if (wasOpen) {
                 _state.update {
-                    it.copy(phase = if (hosts.isEmpty()) Phase.UNPAIRED else Phase.CONNECTING, hosts = hosts)
+                    it.withoutHostScope().copy(
+                        phase = if (hosts.isEmpty()) Phase.UNPAIRED else Phase.CONNECTING,
+                        hosts = hosts,
+                    )
                 }
+                composerInput.open(null)
                 hosts.lastOrNull()?.let { connect(it) }
             } else {
                 _state.update { it.copy(hosts = hosts) }
@@ -1617,10 +2657,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val engine = _state.value.agentCatalog.current?.engine
         val scoped = AgentScoping.sessions(list.items, engine)
         val scopedWorkspaces = workspaces?.let { rows -> AgentScoping.workspaces(rows, engine) }
+        hostSessionRows = scoped
+        val stashState = _state.value.host
+            ?.let { host ->
+                runCatching {
+                    stash.pruneIndex(host, scoped.mapTo(HashSet()) { it.sessionId })
+                }.getOrNull()
+            }
 
         _state.update { current ->
             current.copy(
-                sessions = scoped,
+                sessions = stashState?.let { StashCache.mergedSessions(scoped, it) } ?: scoped,
                 workspaces = if (scopedWorkspaces == null) current.workspaces else scopedWorkspaces,
                 workspacePaths = if (scopedWorkspaces.isNullOrEmpty()) current.workspacePaths else scopedWorkspaces.map { it.path }.toSet(),
                 problem = null,
@@ -1669,7 +2716,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefetchedAtMillis = now
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
             val requests = candidates.map { row ->
-                val cached = runCatching { conversationCache.load(host.hostId, row.sessionId) }.getOrNull()
+                val cached = runCatching { conversationCache.load(host.storageKey, row.sessionId) }.getOrNull()
                 val lastSeq = cached?.messages?.records?.lastOrNull()?.let(::seqOf)
                 // A cache that holds records covers up to its own write instant; claiming
                 // the row's timestamp instead would ask "is my row newer than my row".
@@ -1699,7 +2746,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         if (item.error != null || item.unchanged == true) continue
                         val page = item.messages ?: continue
                         if (!ownership.owns(socket)) return@launch
-                        conversationCache.record(host.hostId, item.sessionId, page)
+                        conversationCache.record(host.storageKey, item.sessionId, page)
                         warmed += 1
                     }
                     note("prefetch: warmed $warmed of ${requests.size} session(s)")
@@ -1753,37 +2800,195 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * all, so the guide's refresh step can say what happened instead of guessing.
      */
     fun clearSessionDataAndReload(onDone: (sessions: Int, reached: Boolean) -> Unit = { _, _ -> }) {
-        if (_state.value.refreshing) {
+        if (_state.value.refreshing || _state.value.cacheRebuild.running) {
             onDone(_state.value.sessions.size, false)
             return
         }
-        _state.update { it.copy(refreshing = true) }
+        _state.update {
+            it.copy(
+                refreshing = true,
+                cacheRebuild = CacheRebuildUiState(running = true),
+            )
+        }
         viewModelScope.launch {
             try {
-                conversationCache.clearAll()
+                val socket = ownership.current
+                val host = _state.value.host
+                if (socket == null || host == null) {
+                    _state.update {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                running = false,
+                                error = getApplication<Application>().getString(R.string.cache_rebuild_offline),
+                            ),
+                        )
+                    }
+                    onDone(_state.value.sessions.size, false)
+                    return@launch
+                }
+
+                // Confirmation precedes every destructive step. If this read
+                // fails, no old host row, transcript or stash row is touched.
+                val list = runCatching { socket.call<SessionListResult>("session.list") }.getOrElse {
+                    _state.update { current ->
+                        current.copy(
+                            cacheRebuild = current.cacheRebuild.copy(
+                                running = false,
+                                error = messageOf(it, addressOf()),
+                            ),
+                        )
+                    }
+                    onDone(_state.value.sessions.size, false)
+                    return@launch
+                }
+                val engine = _state.value.agentCatalog.current?.engine
+                val confirmed = AgentScoping.sessions(list.items, engine)
+                hostSessionRows = confirmed
+                val workspaces = runCatching {
+                    socket.call<WorkspaceListResult>("workspace.list").items
+                }.getOrNull()
+                val scopedWorkspaces = workspaces?.let { rows -> AgentScoping.workspaces(rows, engine) }
+                val stashState = runCatching {
+                    stash.pruneIndex(
+                        host,
+                        confirmed.mapTo(HashSet()) { it.sessionId },
+                    )
+                }.getOrNull()
                 _state.update {
                     it.copy(
-                        conversation = emptyList(),
-                        turns = emptyList(),
-                        stats = null,
-                        oldestSeq = null,
-                        hasMore = false,
-                        exhausted = false,
-                        newestSeq = null,
-                        liveTurn = null,
+                        sessions = stashState?.let { state ->
+                            StashCache.mergedSessions(confirmed, state)
+                        } ?: confirmed,
+                        workspaces = if (scopedWorkspaces == null) it.workspaces else scopedWorkspaces,
+                        workspacePaths = if (scopedWorkspaces.isNullOrEmpty()) {
+                            it.workspacePaths
+                        } else {
+                            scopedWorkspaces.map { row -> row.path }.toSet()
+                        },
+                        cacheRebuild = CacheRebuildUiState(
+                            running = true,
+                            total = confirmed.size,
+                        ),
                     )
                 }
-                val reached = runCatching { refreshSessionsNow() }.isSuccess
-                _state.value.selectedSessionId?.let { sessionId ->
+                index.regroup()
+                index.persist()
+
+                var done = 0
+                for (row in confirmed) {
+                    _state.update {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                running = true,
+                                currentSessionId = row.sessionId,
+                                failedSessionId = null,
+                                error = null,
+                            ),
+                        )
+                    }
+                    val page = try {
+                        socket.call<SessionMessagesResult>(
+                            "session.messages",
+                            payload(
+                                *pageAddress(row.sessionId),
+                                "maxMessages" to me.shirazu.mizar.kit.jsonInt(FULL_PAGE),
+                                "afterSeq" to kotlinx.serialization.json.JsonNull,
+                            ),
+                        )
+                    } catch (error: Throwable) {
+                        // Previous sessions were replaced one at a time. This
+                        // session keeps its old file because replace() was not
+                        // reached. Retry starts with the same confirmed host.
+                        _state.update {
+                            it.copy(
+                                cacheRebuild = it.cacheRebuild.copy(
+                                    running = false,
+                                    done = done,
+                                    failedSessionId = row.sessionId,
+                                    error = messageOf(error, addressOf()),
+                                ),
+                            )
+                        }
+                        onDone(confirmed.size, true)
+                        return@launch
+                    }
+                    conversationCache.replace(host.storageKey, row.sessionId, page)
+                    runCatching {
+                        socket.call<SessionStatsResult>(
+                            "session.stats",
+                            payload("sessionId" to jsonString(row.sessionId)),
+                        )
+                    }.getOrNull()?.let { stats ->
+                        runCatching {
+                            conversationCache.recordStats(host.storageKey, row.sessionId, stats)
+                        }
+                    }
+                    done += 1
+                    _state.update {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                done = done,
+                                currentSessionId = null,
+                            ),
+                        )
+                    }
+                }
+
+                // The host list is now confirmed and every listed session has
+                // a fresh file. Only now may stale host-local transcript files
+                // be removed.
+                conversationCache.retainSessions(
+                    host.storageKey,
+                    confirmed.mapTo(HashSet()) { it.sessionId },
+                )
+                val selected = _state.value.selectedSessionId
+                if (selected != null && confirmed.any { it.sessionId == selected }) {
+                    conversationCache.load(host.storageKey, selected)?.let { cached ->
+                        conversation.show(cached.messages, forSession = selected)
+                        cached.stats?.let { stats -> applyStats(stats.stats) }
+                    }
+                    conversation.applyStashRestore(selected)
                     reload(tail = FULL_PAGE)
-                    openLiveStream(sessionId)
+                    openLiveStream(selected)
+                }
+                _state.update {
+                    it.copy(
+                        cacheRebuild = it.cacheRebuild.copy(
+                            running = false,
+                            done = confirmed.size,
+                            currentSessionId = null,
+                            failedSessionId = null,
+                            error = null,
+                            completed = true,
+                        ),
+                    )
                 }
                 lastRefreshAt = System.currentTimeMillis()
-                onDone(_state.value.sessions.size, reached)
+                onDone(confirmed.size, true)
+            } catch (error: Throwable) {
+                _state.update {
+                    if (!it.cacheRebuild.running) {
+                        it
+                    } else {
+                        it.copy(
+                            cacheRebuild = it.cacheRebuild.copy(
+                                running = false,
+                                failedSessionId = it.cacheRebuild.currentSessionId,
+                                error = messageOf(error, addressOf()),
+                            ),
+                        )
+                    }
+                }
+                onDone(_state.value.sessions.size, true)
             } finally {
                 _state.update { it.copy(refreshing = false) }
             }
         }
+    }
+
+    fun dismissCacheRebuild() {
+        if (_state.value.cacheRebuild.running) return
+        _state.update { it.copy(cacheRebuild = CacheRebuildUiState()) }
     }
 
     /**
@@ -2005,7 +3210,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             java.io.File(app.filesDir, "conversation-cache"),
             java.io.File(app.cacheDir, "attachments"),
             java.io.File(app.cacheDir, "exports"),
-            java.io.File(app.cacheDir, "preview.pdf"),
+            java.io.File(app.cacheDir, "file-previews"),
         )
         var files = 0
         var bytes = 0L
@@ -2036,8 +3241,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) {
                 runCatching { java.io.File(app.cacheDir, "attachments").deleteRecursively() }
                 runCatching { java.io.File(app.cacheDir, "exports").deleteRecursively() }
+                runCatching { java.io.File(app.cacheDir, "file-previews").deleteRecursively() }
                 runCatching { java.io.File(app.cacheDir, "preview.pdf").delete() }
             }
+            filePreviewGeneration += 1
             _state.update { it.copy(filePreview = FilePreviewUiState()) }
         }
     }
@@ -2085,7 +3292,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         me.shirazu.dshmizar.localagent.LocalAgentHost(getApplication(), appVersion, deviceModel)
     }
 
-    private var localInteractions: Job? = null
+    /** Open a short-lived settings connection to the local model configuration. */
+    fun newLocalModelSettingsSession(): me.shirazu.dshmizar.localagent.LocalModelSettingsSession =
+        me.shirazu.dshmizar.localagent.LocalModelSettingsSession(localAgent)
+
+    /**
+     * Create a folder in the local kernel, refresh the existing workspace list,
+     * and return its path so the composer can select it immediately.
+     */
+    fun createLocalWorkspace(
+        name: String,
+        onFinished: (Result<String>) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val socket = ownership.current
+            if (!_state.value.localAgentActive || socket == null) {
+                onFinished(Result.failure(IllegalStateException("the local agent is not connected")))
+                return@launch
+            }
+            val result = runCatching {
+                val answer = socket.request(
+                    "workspace.create",
+                    me.shirazu.dshmizar.localagent.LocalWorkspaceProtocol.createPayload(name),
+                )
+                val path = me.shirazu.dshmizar.localagent.LocalWorkspaceProtocol.createdPath(answer)
+                    ?: throw IllegalStateException("workspace.create answered without a path")
+                refreshSessionsNow()
+                path
+            }
+            withContext(Dispatchers.Main) { onFinished(result) }
+        }
+    }
 
     /** Read the on-device agent's status for the picker, the settings page and the guide. */
     fun refreshLocalAgentStatus() {
@@ -2098,10 +3335,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Run conversations on this phone instead of on a computer. */
     fun useLocalAgent() {
         if (_state.value.localAgentActive) return
-        reconnect.cancel()
+        val generation = invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            _state.update { it.copy(phase = Phase.CONNECTING, problem = null, pairingStage = null) }
+            _state.update {
+                it.withoutHostScope().copy(
+                    phase = Phase.CONNECTING,
+                    problem = null,
+                    pairingStage = null,
+                    hosts = it.hosts,
+                )
+            }
             val report = runCatching { localAgent.ensureBooted() }.getOrNull()
+            if (ownership.currentEpoch != generation) return@launch
             if (report?.ready != true) {
                 _state.update {
                     it.copy(
@@ -2122,9 +3367,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 deviceId = LOCAL_HOST_ID,
                 deviceToken = me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN,
             )
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
             val socket = MizarConnection(
                 localAgent.configuration(),
                 traffic,
@@ -2138,24 +3380,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     socket,
                     welcome,
                     warm = false,
+                    generation = generation,
+                    requireScope = false,
                 )
-                localInteractions?.cancel()
-                localInteractions = me.shirazu.dshmizar.localagent.LocalInteractions.launch(
-                    viewModelScope,
-                    socket,
-                    me.shirazu.dshmizar.localagent.LocalInteractionPolicy.AUTO_DENY,
-                )
+                if (!ownership.owns(socket)) return@launch
+                _state.update { it.copy(localAgentActive = true) }
                 // A reconnect that was arming while the kernel booted would dial the
                 // old computer a moment from now; stop it once the local socket owns
                 // the screen.
                 reconnect.cancel()
-                _state.update { it.copy(localAgentActive = true) }
+                refreshInteractionsNow()
                 note("local agent connected")
             } catch (error: Throwable) {
                 socket.disconnect()
+                if (ownership.currentEpoch != generation) return@launch
                 _state.update {
                     it.copy(
                         phase = Phase.FAILED,
+                        localAgentActive = false,
+                        pending = null,
                         problem = messageOf(
                             error,
                             me.shirazu.dshmizar.localagent.LocalAgentHost.AUTHORITY,
@@ -2170,20 +3413,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Leave the phone's kernel and go back to the computer this phone is paired with. */
     fun leaveLocalAgent() {
         if (!_state.value.localAgentActive) return
-        localInteractions?.cancel()
-        localInteractions = null
-        localAgent.close()
-        reconnect.cancel()
         val host = _state.value.host
             ?.takeIf { it.deviceToken != me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN }
             ?: _state.value.hosts.lastOrNull()
         viewModelScope.launch {
-            stopWatchers()
-            ownership.current?.disconnect()
-            ownership.release()
+            val generation = invalidateConnectionScope(unregisterPush = true)
+            withContext(Dispatchers.IO) { localAgent.close() }
+            if (ownership.currentEpoch != generation) return@launch
             _state.update {
                 it.copy(
                     localAgentActive = false,
+                    pending = null,
                     selectedSessionId = null,
                     sessions = emptyList(),
                     groups = emptyList(),
@@ -2204,10 +3444,78 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Forget what the on-device kernel stored, then report the new size. */
     fun clearLocalAgentData(onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            runCatching { localAgent.clearData() }
-            val status = runCatching { localAgent.status() }.getOrNull()
+            val wasActive = _state.value.localAgentActive
+            val remoteHost = _state.value.hosts
+                .lastOrNull { it.deviceToken != me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN }
+            if (wasActive) closeLocalAgentConnection()
+            val status = runCatching {
+                withContext(Dispatchers.IO) {
+                    localAgent.clearData()
+                    localAgent.status().also { localAgent.close() }
+                }
+            }.getOrNull()
             _state.update { it.copy(localAgentStatus = status) }
+            if (wasActive) {
+                _state.update {
+                    it.copy(
+                        selectedSessionId = null,
+                        sessions = emptyList(),
+                        groups = emptyList(),
+                        conversation = emptyList(),
+                        turns = emptyList(),
+                        stats = null,
+                        phase = if (remoteHost == null) Phase.UNPAIRED else Phase.CONNECTING,
+                    )
+                }
+                if (remoteHost != null) connect(remoteHost)
+            }
             withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
+    /**
+     * Stop everything that can answer for a local kernel before its engine goes
+     * away. The pending set belongs to that socket, so it is cleared here rather
+     * than left as an answerable card whose request no longer exists.
+     */
+    private suspend fun closeLocalAgentConnection() {
+        monitor.stopConnectionWatch()
+        stopWatchers()
+        streamJob?.cancel()
+        streamJob = null
+        streamSession = null
+        lastStreamFrameAtMillis = null
+        stream.beginTurn(null)
+        liveTurn.hide()
+        val socket = ownership.release()
+        runCatching { socket?.disconnect() }
+        _state.update {
+            it.copy(
+                localAgentActive = false,
+                pending = null,
+                reconnecting = false,
+                disconnectReason = null,
+            )
+        }
+    }
+
+    private fun onLocalKernelLost(reason: String) {
+        if (!_state.value.localAgentActive) return
+        viewModelScope.launch {
+            closeLocalAgentConnection()
+            withContext(Dispatchers.IO) { localAgent.close() }
+            _state.update {
+                it.copy(
+                    phase = Phase.FAILED,
+                    problem = reason,
+                    pending = null,
+                    liveTurn = null,
+                    localAgentStatus = me.shirazu.dshmizar.localagent.LocalAgentStatus(
+                        available = false,
+                        bootError = reason,
+                    ),
+                )
+            }
         }
     }
 
@@ -2280,12 +3588,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * time is the cost of not having it.
      */
     fun selectSession(sessionId: String?) {
-        val hostId = _state.value.host?.hostId
-        if (hostId != null) {
-            activity.rememberLastSession(hostId, sessionId)
+        val hostKey = _state.value.host?.storageKey
+        if (hostKey != null) {
+            activity.rememberLastSession(hostKey, sessionId)
             if (sessionId != null) {
                 val now = System.currentTimeMillis()
-                activity.markSeen(hostId, sessionId, now)
+                activity.markSeen(hostKey, sessionId, now)
                 _state.update { it.copy(seenAt = it.seenAt + (sessionId to now)) }
             }
         }
@@ -2309,6 +3617,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 activityError = null,
             )
         }
+        composerInput.open(composerScope())
+        hostTools.sessionChanged()
         activityPanel.cancel()
         clearAttachments()
         // The state channel belongs to the open session: switching away drops the
@@ -2318,14 +3628,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             // What was on screen last time, before the first round trip: opening a
             // session offline shows its conversation rather than an empty card.
-            val activeHost = _state.value.host?.hostId ?: hostId
-            if (activeHost != null) {
+            val activeHost = _state.value.host?.storageKey ?: return@launch
+            if (activeHost.isNotEmpty()) {
                 conversationCache.load(activeHost, sessionId)?.let { cached ->
                     if (_state.value.selectedSessionId == sessionId) {
                         conversation.show(cached.messages, forSession = sessionId)
                         cached.stats?.let { stats -> applyStats(stats.stats) }
                     }
                 }
+                conversation.applyStashRestore(sessionId)
             }
             reload()
             refreshInteractions()
@@ -2397,8 +3708,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // A lambda, not a method reference: the settings coordinator is built further
         // down this class, and a bound reference would capture it before it exists.
         applyStats = { frame -> settings.applyStats(frame) },
-        recordPage = { hostId, sessionId, page -> conversationCache.record(hostId, sessionId, page) },
-        recordStats = { hostId, sessionId, stats -> conversationCache.recordStats(hostId, sessionId, stats) },
+        recordPage = { storageKey, sessionId, page ->
+            conversationCache.record(storageKey, sessionId, page)
+        },
+        recordStats = { storageKey, sessionId, stats ->
+            conversationCache.recordStats(storageKey, sessionId, stats)
+        },
+        stashProjection = { storageKey, sessionId, existingTurns ->
+            stash.state(storageKey)?.let { state ->
+                StashCache.projection(state, sessionId, existingTurns)
+            }
+        },
     )
 
     /** Load the open session: latch, epoch guard and the one retry live in the domain. */
@@ -2416,8 +3736,65 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadTurnDetail(turn: Int) = conversation.loadTurnDetail(turn)
 
+    /** The complete identity a draft belongs to; no session id is treated as global. */
+    private fun composerScope(): ComposerScope? {
+        val current = _state.value
+        val host = current.host ?: return null
+        val sessionId = current.selectedSessionId ?: return null
+        val accountId = current.account.session?.profile?.id
+        val serverId = when {
+            current.localAgentActive -> "local"
+            current.isSelfHosted -> current.serverSelection.scope(null)
+            accountId != null -> current.serverSelection.scope(accountId)
+            else -> return null
+        }
+        return ComposerScope(
+            serverId = serverId,
+            accountId = accountId ?: if (current.localAgentActive) "local" else "selfhost",
+            hostId = host.storageKey,
+            sessionId = sessionId,
+        )
+    }
 
-    fun sendPrompt(text: String) = prompts.send(text, steer = shouldSteer())
+
+    fun sendPrompt(text: String) {
+        hostTools.cancelEnhancement()
+        prompts.send(text, steer = shouldSteer())
+    }
+
+    /** Submit the open field, keeping text on the phone while a turn is running. */
+    fun submitComposer(running: Boolean) {
+        hostTools.cancelEnhancement()
+        composerInput.submit(
+            running = running,
+            steerByDefault = _state.value.steerByDefault,
+            hasAttachments = _state.value.attachments.any { it.readyId != null },
+        )
+    }
+
+    /** Send the one held prompt now. A running turn receives it as steer. */
+    fun sendPendingComposer(running: Boolean) {
+        hostTools.cancelEnhancement()
+        composerInput.sendPending(running)
+    }
+
+    fun returnPendingComposer() = composerInput.returnPending()
+
+    fun deletePendingComposer() = composerInput.deletePending()
+
+    fun dismissComposerNotice() = composerInput.dismissNotice()
+
+    fun composerDictationSupported(): Boolean =
+        ComposerDictation.isSupported(getApplication())
+
+    fun showComposerNotice(notice: ComposerNotice) = composerInput.showNotice(notice)
+
+    fun beginComposerDictation() {
+        val composer = _state.value.composer
+        dictation.begin(composer.selectionStart, composer.selectionEnd)
+    }
+
+    fun endComposerDictation() = dictation.finish()
 
     /** Whether this submission should guide the running turn instead of queueing. */
     private fun shouldSteer(): Boolean =
@@ -2507,6 +3884,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         clearAttachments = { attachments.clear() },
         hideCard = { liveTurn.hide() },
     )
+
+    private val composerInput = ComposerInputCoordinator(
+        store = store,
+        drafts = composerDrafts,
+        send = { text, steer, onResult -> prompts.send(text, steer, onResult) },
+    )
+
+    private val dictation = ComposerDictation(
+        context = getApplication(),
+        onPhase = composerInput::setDictationPhase,
+        onEdit = { edit -> applyComposerEdit(edit) },
+        onNotice = composerInput::showNotice,
+    )
+
+    private val localEnhancementModel: ComposerLocalModel = MlKitComposerLocalModel()
 
     fun cancelTurn() = prompts.cancelTurn()
 
@@ -2650,6 +4042,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun afterTurnSettled(sessionId: String) {
         val current = _state.value
         if (current.selectedSessionId == sessionId) {
+            hostTools.refreshGoalPlan()
+            hostTools.refreshWorkspaceGit()
             refreshConversationQuietly()
         } else {
             // Not on screen: the list is what shows it, and the badge is about to stop.
@@ -2684,6 +4078,200 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun answerQuestions(callId: String, answers: List<QuestionAnswer>) =
         interactions.answerQuestions(callId, answers)
+
+    // ── host tools ──────────────────────────────────────────────────────────
+    //
+    // Goal, plan, Git, skills and host-model rewrites share one coordinator. It
+    // stamps every request with the host, session and connection generation so a
+    // late answer cannot cross a session switch or a replaced socket.
+
+    private val hostTools = HostToolsCoordinator(
+        store = store,
+        scope = viewModelScope,
+        epoch = { ownership.currentEpoch },
+        link = { ownership.current?.let { socket -> SocketHostToolsLink(socket) } },
+        skillStore = skillCache,
+    )
+
+    /** Probe the actual AICore feature state without treating an unknown as support. */
+    fun probeComposerEnhancement() {
+        val scope = composerScope() ?: return
+        if (_state.value.composer.scope != scope) return
+        val revision = ++localEnhancementProbeRevision
+        localEnhancementProbeJob?.cancel()
+        _state.update {
+            it.copy(
+                composer = it.composer.copy(
+                    localEnhancementAvailability = LocalEnhancementAvailability.CHECKING,
+                ),
+            )
+        }
+        localEnhancementProbeJob = viewModelScope.launch {
+            val status = localEnhancementModel.status()
+            if (revision == localEnhancementProbeRevision) {
+                composerInput.localEnhancementStatus(scope, status)
+            }
+        }
+    }
+
+    /** Download the model only after the operator asks. */
+    fun downloadComposerEnhancement() {
+        val scope = composerScope() ?: return
+        if (_state.value.composer.localEnhancementAvailability !=
+            LocalEnhancementAvailability.DOWNLOADABLE
+        ) {
+            return
+        }
+        composerInput.localEnhancementStatus(scope, LocalEnhancementAvailability.DOWNLOADING)
+        viewModelScope.launch {
+            val completed = localEnhancementModel.download()
+            val status = if (completed) localEnhancementModel.status()
+            else LocalEnhancementAvailability.DOWNLOADABLE
+            composerInput.localEnhancementStatus(scope, status)
+        }
+    }
+
+    /** Run one rewrite through the source the operator chose. */
+    fun enhancePrompt(
+        draft: String,
+        intent: HostPromptEnhanceIntent,
+        source: ComposerEnhancementSource,
+    ) {
+        if (source == ComposerEnhancementSource.HOST) {
+            hostTools.enhancePrompt(draft, intent)
+            return
+        }
+        enhanceOnDevice(draft, intent)
+    }
+
+    private fun enhanceOnDevice(draft: String, intent: HostPromptEnhanceIntent) {
+        val current = _state.value
+        val scope = current.composer.scope ?: return
+        if (draft.isBlank() ||
+            current.composer.localEnhancementAvailability != LocalEnhancementAvailability.AVAILABLE
+        ) {
+            composerInput.showNotice(ComposerNotice.ENHANCEMENT_UNAVAILABLE)
+            return
+        }
+        val revision = ++localEnhancementRevision
+        localEnhancementJob?.cancel()
+        _state.update {
+            if (it.composer.scope != scope || it.composer.draft != draft) return@update it
+            it.copy(
+                composer = it.composer.copy(
+                    enhancementPhase = ComposerEnhancementPhase.RUNNING,
+                    enhancementSource = ComposerEnhancementSource.ON_DEVICE,
+                    notice = null,
+                ),
+            )
+        }
+        localEnhancementJob = viewModelScope.launch {
+            try {
+                val answer = localEnhancementModel.rewrite(draft, intent)
+                val validation = HostPromptEnhancement.validate(draft, answer)
+                val stillCurrent = checkLocalEnhancement(scope, revision, draft)
+                if (!stillCurrent) return@launch
+                when (validation) {
+                    HostPromptEnhancement.Validation.OK -> {
+                        composerInput.apply(
+                            ComposerEdit(0, draft.length, answer.trim()),
+                            focus = true,
+                        )
+                    }
+
+                    HostPromptEnhancement.Validation.UNCHANGED -> Unit
+                    else -> composerInput.showNotice(ComposerNotice.ENHANCEMENT_FAILED_KEPT)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                if (checkLocalEnhancement(scope, revision, draft)) {
+                    composerInput.showNotice(ComposerNotice.ENHANCEMENT_FAILED_KEPT)
+                }
+            } finally {
+                _state.update {
+                    if (it.composer.scope != scope ||
+                        it.composer.enhancementSource != ComposerEnhancementSource.ON_DEVICE
+                    ) {
+                        return@update it
+                    }
+                    it.copy(
+                        composer = it.composer.copy(
+                            enhancementPhase = ComposerEnhancementPhase.IDLE,
+                            enhancementSource = null,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun checkLocalEnhancement(
+        scope: ComposerScope,
+        revision: Long,
+        draft: String,
+    ): Boolean {
+        val current = _state.value.composer
+        return revision == localEnhancementRevision &&
+            current.scope == scope &&
+            current.draft == draft
+    }
+
+    private fun cancelLocalEnhancement() {
+        ++localEnhancementRevision
+        localEnhancementJob?.cancel()
+        localEnhancementJob = null
+        _state.update {
+            if (it.composer.enhancementSource != ComposerEnhancementSource.ON_DEVICE) return@update it
+            it.copy(
+                composer = it.composer.copy(
+                    enhancementPhase = ComposerEnhancementPhase.IDLE,
+                    enhancementSource = null,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Persist the field and cancel an answer computed for its previous text.
+     *
+     * Selection is explicit so dictation can replace the caret range and the field
+     * can restore the cursor after a conversation switch.
+     */
+    fun onComposerDraftChanged(
+        draft: String,
+        selectionStart: Int = draft.length,
+        selectionEnd: Int = selectionStart,
+    ) {
+        val previous = _state.value.composer.draft
+        composerInput.setDraft(draft, selectionStart, selectionEnd)
+        if (previous != draft) cancelLocalEnhancement()
+        hostTools.onDraftChanged(draft)
+    }
+
+    /** Edit a message back into the field, place the caret at the end and focus it. */
+    fun replaceComposerDraft(draft: String) {
+        cancelLocalEnhancement()
+        composerInput.replace(draft)
+        hostTools.onDraftChanged(draft)
+    }
+
+    /** Apply one range edit from dictation or a validated local rewrite. */
+    fun applyComposerEdit(edit: ComposerEdit, focus: Boolean = true): Boolean {
+        cancelLocalEnhancement()
+        val applied = composerInput.apply(edit, focus)
+        if (applied) hostTools.onDraftChanged(_state.value.composer.draft)
+        return applied
+    }
+
+    /** Stop either rewrite route without touching the field. */
+    fun cancelComposerEnhancement() {
+        cancelLocalEnhancement()
+        hostTools.cancelEnhancement()
+    }
+
+    /** Clear a suggestion after the field has accepted it. */
+    fun consumeHostPromptSuggestion() = hostTools.consumeSuggestion()
 
     // ── catalogs, model, permissions ────────────────────────────────────────
     //
@@ -2750,13 +4338,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             // this field: without it the token would be sent to Apple.
                             put("platform", "android")
                             put("locale", java.util.Locale.getDefault().toLanguageTag())
+                            put("androidPushVersion", 1)
                         },
                     )
                 }
             }
             runCatching {
-                socket.call<AcceptanceResult>("push.presence", buildJsonObject { put("foreground", true) })
+                socket.call<AcceptanceResult>("push.presence", buildJsonObject { put("foreground", foreground) })
             }
+        }
+    }
+
+    /**
+     * Locate an app-rendered notification using its complete paired identity.
+     *
+     * The selected host is changed only after the local pairing record matches the
+     * server/host/device triple. A notification naming an old or foreign pairing
+     * cannot move the current screen to another computer.
+     */
+    fun openPushSession(
+        identity: PushPairIdentity,
+        sessionId: String?,
+        onAccepted: suspend () -> Boolean = { true },
+    ) {
+        reconnect.cancel()
+        viewModelScope.launch {
+            val host = loadScopedHosts().singleOrNull { it.pushIdentity() == identity } ?: return@launch
+            if (!onAccepted()) return@launch
+            val alreadyLive = _state.value.host?.storageKey == host.storageKey &&
+                ownership.current != null &&
+                _state.value.welcome?.deviceId == identity.deviceId
+            if (!alreadyLive) {
+                _state.update {
+                    it.copy(
+                        host = host,
+                        phase = Phase.CONNECTING,
+                        selectedSessionId = null,
+                        sessions = emptyList(),
+                        groups = emptyList(),
+                        titles = emptyMap(),
+                        conversation = emptyList(),
+                        turns = emptyList(),
+                        stats = null,
+                        problem = null,
+                        pendingNameHostId = null,
+                    )
+                }
+                connect(host)
+            }
+            val welcome = _state.value.welcome
+            if (_state.value.host?.storageKey != host.storageKey || welcome?.deviceId != identity.deviceId) {
+                return@launch
+            }
+            if (sessionId != null) selectSession(sessionId)
+            interactions.refresh()
         }
     }
 
@@ -2826,6 +4461,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * the next request will surface, and must not take the screen down.
      */
     private suspend fun syncRelayTier(socket: MizarConnection) {
+        if (isSelfHosted) return
         val info = runCatching { socket.call<HostInfo>("host.info") }.getOrNull() ?: return
         val relay = info.relay ?: return
         val desired = RelayTier.baseUrl(_state.value.account.isPaid)
@@ -2962,7 +4598,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     startWatchers(candidateWelcome)
                     watchConnection(candidateWelcome, updated)
                     refreshSessions()
-                    registerPush(candidateWelcome)
+                    if (!isSelfHosted) registerPush(candidateWelcome)
                     // The host forgets which client is on screen when a socket goes
                     // away; the new socket has to say it again.
                     setPresence(foreground)
@@ -2989,6 +4625,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (foreground) {
             val host = _state.value.host
+            if (host != null) viewModelScope.launch { pullStash(host) }
             val socket = ownership.current
             val welcome = _state.value.welcome
             if (host != null && socket != null && welcome != null) maybeSwitchToLan(host, socket, welcome)
@@ -3041,7 +4678,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         },
         anythingRunning = {
             notifier.anyRunning() ||
-                _state.value.host?.hostId?.let { activity.hasRunningSessions(it) } == true
+                _state.value.host?.storageKey?.let { activity.hasRunningSessions(it) } == true
         },
         isForeground = { foreground },
     )

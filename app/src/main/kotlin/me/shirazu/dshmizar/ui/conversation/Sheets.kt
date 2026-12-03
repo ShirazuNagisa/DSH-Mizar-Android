@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextField
 import me.shirazu.dshmizar.ui.design.pressable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -35,6 +37,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.HostEnhancementUiState
+import me.shirazu.dshmizar.ComposerEnhancementSource
+import me.shirazu.dshmizar.LocalEnhancementAvailability
+import me.shirazu.dshmizar.domain.HostEnhancementIssue
+import me.shirazu.dshmizar.domain.HostFeatureSupport
+import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
 import me.shirazu.mizar.kit.ContextPressure
 import me.shirazu.mizar.kit.ModelRouting
 import me.shirazu.mizar.kit.PermissionCatalog
@@ -312,14 +320,16 @@ private fun Labelled(label: String, value: String) {
     }
 }
 
-/** The four commands the composer offers. */
+/** Fixed commands plus the searchable, host-cached skill catalog. */
 @Composable
 internal fun CommandContent(
+    state: UiState,
     attachmentsEnabled: Boolean,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
     onCommand: (String) -> Unit,
 ) {
+    var query by remember { mutableStateOf("") }
     // The two ways to put a file in the draft sit on top, in one row of their own:
     // they are not commands (they change what will be sent, not what the agent is
     // told), they are the most-used pair in this window, and a row of two large
@@ -348,18 +358,233 @@ internal fun CommandContent(
         )
     }
     val commands = listOf(
-        "/goal" to R.string.command_goal,
-        "/plan" to R.string.command_plan,
-        "/compact" to R.string.command_compact,
-        "/model" to R.string.command_model,
+        "/goal" to stringResource(R.string.command_goal),
+        "/plan" to stringResource(R.string.command_plan),
+        "/compact" to stringResource(R.string.command_compact),
+        "/model" to stringResource(R.string.command_model),
     )
-    for ((slash, label) in commands) {
-        PopoverRow(
-            title = stringResource(label),
-            subtitle = slash,
-            onClick = { onCommand(slash) },
+    val needle = query.trim().lowercase()
+    val skills = state.hostTools.skills?.skills.orEmpty()
+    val filteredCommands = commands.filter { (slash, label) ->
+        needle.isEmpty() ||
+            slash.lowercase().contains(needle) ||
+            label.lowercase().contains(needle)
+    }
+    val filteredSkills = skills.filter { skill ->
+        needle.isEmpty() ||
+            skill.id.lowercase().contains(needle) ||
+            skill.name.lowercase().contains(needle) ||
+            skill.description.lowercase().contains(needle) ||
+            skill.engine.orEmpty().lowercase().contains(needle)
+    }.take(80)
+
+    TextField(
+        value = query,
+        onValueChange = { query = it },
+        singleLine = true,
+        placeholder = { Text(stringResource(R.string.host_skill_search)) },
+        leadingIcon = {
+            Icon(
+                Icons.Outlined.Search,
+                contentDescription = null,
+                modifier = Modifier.size(17.dp),
+            )
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
+    )
+
+    if (filteredCommands.isNotEmpty()) {
+        PopoverSection(stringResource(R.string.commands))
+        for ((slash, label) in filteredCommands) {
+            PopoverRow(
+                title = label,
+                subtitle = slash,
+                onClick = { onCommand(slash) },
+            )
+        }
+    }
+
+    when (state.hostTools.skillSupport) {
+        HostFeatureSupport.UNSUPPORTED -> {
+            Text(
+                stringResource(R.string.host_skills_unsupported),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+
+        HostFeatureSupport.UNKNOWN -> {
+            if (state.hostTools.skillsLoading) {
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
+            }
+        }
+
+        HostFeatureSupport.SUPPORTED -> {
+            PopoverSection(stringResource(R.string.host_skills))
+            if (!state.hostTools.connected && skills.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.host_skill_cached),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
+            if (filteredSkills.isEmpty()) {
+                if (!state.hostTools.skillsLoading) {
+                    Text(
+                        stringResource(R.string.host_skill_none),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            } else {
+                for (skill in filteredSkills) {
+                    val source = skill.engine?.replaceFirstChar { it.uppercase() } ?: "Host"
+                    PopoverRow(
+                        title = skill.name.ifBlank { skill.id },
+                        subtitle = listOfNotNull(
+                            skill.description.takeIf { it.isNotBlank() },
+                            stringResource(R.string.host_skill_source, source),
+                        ).joinToString("\n"),
+                        onClick = { onCommand("/${skill.id}") },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Two rewrite routes, each selected explicitly.
+ *
+ * The on-device route is offered only after AICore reports the model is present.
+ * The host route remains available independently, so a device without Gemini Nano
+ * can still use the paired computer's selected model.
+ */
+@Composable
+internal fun ComposerEnhancementContent(
+    localAvailability: LocalEnhancementAvailability,
+    hostState: HostEnhancementUiState,
+    hostConnected: Boolean,
+    modelLabel: String?,
+    onChoose: (ComposerEnhancementSource, HostPromptEnhanceIntent) -> Unit,
+    onDownloadLocal: () -> Unit,
+) {
+    PopoverSection(stringResource(R.string.composer_enhancement_on_device))
+    when (localAvailability) {
+        LocalEnhancementAvailability.CHECKING -> {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    stringResource(R.string.composer_enhancement_checking),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        LocalEnhancementAvailability.AVAILABLE -> {
+            for (intent in HostPromptEnhanceIntent.entries) {
+                PopoverRow(
+                    title = stringResource(intent.labelRes()),
+                    subtitle = stringResource(R.string.composer_enhancement_on_device),
+                    onClick = { onChoose(ComposerEnhancementSource.ON_DEVICE, intent) },
+                )
+            }
+        }
+
+        LocalEnhancementAvailability.DOWNLOADABLE -> {
+            PopoverRow(
+                title = stringResource(R.string.composer_enhancement_download),
+                subtitle = stringResource(R.string.composer_enhancement_download_note),
+                onClick = onDownloadLocal,
+            )
+        }
+
+        LocalEnhancementAvailability.DOWNLOADING -> {
+            Text(
+                stringResource(R.string.composer_enhancement_downloading),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+
+        LocalEnhancementAvailability.UNKNOWN,
+        LocalEnhancementAvailability.UNAVAILABLE,
+        -> Text(
+            stringResource(R.string.composer_enhancement_on_device_unavailable),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
         )
     }
+
+    if (!hostConnected) return
+    PopoverSection(stringResource(R.string.composer_enhancement_computer))
+    val issue = hostState.issue
+    if (hostState.unsupported || issue == HostEnhancementIssue.UNSUPPORTED) {
+        Text(
+            stringResource(R.string.host_rewrite_unsupported),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+        return
+    }
+    issue?.let { current ->
+        val message = when (current) {
+            HostEnhancementIssue.DISCONNECTED -> R.string.host_rewrite_disconnected
+            HostEnhancementIssue.NO_MODEL -> R.string.host_rewrite_no_model
+            HostEnhancementIssue.INVALID_ANSWER -> R.string.host_rewrite_invalid
+            HostEnhancementIssue.FAILED -> R.string.host_rewrite_failed
+            HostEnhancementIssue.UNSUPPORTED -> R.string.host_rewrite_unsupported
+        }
+        Text(
+            stringResource(message),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (current == HostEnhancementIssue.FAILED ||
+                current == HostEnhancementIssue.INVALID_ANSWER
+            ) {
+                MizarColors.Failure
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+    }
+    if (issue == HostEnhancementIssue.DISCONNECTED) return
+    if (modelLabel == null) {
+        Text(
+            stringResource(R.string.host_rewrite_no_model),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        )
+        return
+    }
+    PopoverSection(stringResource(R.string.host_rewrite_model, modelLabel))
+    for (intent in HostPromptEnhanceIntent.entries) {
+        PopoverRow(
+            title = stringResource(intent.labelRes()),
+            subtitle = stringResource(R.string.composer_enhancement_computer),
+            onClick = { onChoose(ComposerEnhancementSource.HOST, intent) },
+        )
+    }
+}
+
+private fun HostPromptEnhanceIntent.labelRes(): Int = when (this) {
+    HostPromptEnhanceIntent.MORE_DETAIL -> R.string.host_rewrite_more_detail
+    HostPromptEnhanceIntent.BULLET_POINTS -> R.string.host_rewrite_bullets
+    HostPromptEnhanceIntent.FORMAL -> R.string.host_rewrite_formal
 }
 
 /**

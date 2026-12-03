@@ -12,6 +12,8 @@
     <string name="shell_settings_copied">已复制</string>
     <string name="shell_topic_account">账户</string>
     <string name="shell_topic_account_summary">谁已登录，以及这个账户买的计划。</string>
+    <string name="shell_topic_server">中继服务器</string>
+    <string name="shell_topic_server_summary">使用官方账号中继，或你自己的 HTTPS 服务器。</string>
     <string name="shell_topic_notifications">通知与实时活动</string>
     <string name="shell_topic_notifications_summary">通知种类、运行轮次卡片与震动反馈。</string>
     <string name="shell_topic_sending">消息发送偏好</string>
@@ -37,7 +39,7 @@
     <string name="shell_settings_live_updates_unsupported">当前 Android 版本不支持</string>
     <string name="shell_settings_notifications_note">某一类通知关掉后，它到达时会被直接丢弃，与 Android 的系统设置无关。上面一行是系统权限：系统说通知关闭时，这里的开关都救不回来。</string>
     <string name="shell_settings_steer_by_default">默认引导发送</string>
-    <string name="shell_settings_sending_note">打开时，轮次运行中发出的消息会立即作为引导交给模型，不打断这一轮。关闭时它停在上方长条里，等这一轮结束再发送；长条也可以现在作为引导发出、放回输入框，或直接丢掉。</string>
+    <string name="shell_settings_sending_note">打开时，轮次运行中发出的消息会立即作为引导交给模型，不打断这一轮。关闭时它停在上方长条里，不会自动发送；你可以现在作为引导发出、放回输入框，或直接丢掉。</string>
     <string name="shell_settings_transfer_note">关闭是一条规则而不是偏好：这款手机会完全不使用电脑的局域网地址，已建立的局域网连接立即断开，重连改走中继。</string>
     <string name="shell_settings_local_agent_unavailable">此构建尚未包含本地 Agent。它正在独立模块里移植；这个位置将来放它的配置和保存在本机的会话。</string>
     <string name="shell_settings_local_agent_models">模型配置</string>
@@ -102,6 +104,10 @@
     <string name="shell_onboarding_account_keep_note">可以直接继续，不必重新登录。账户与设置都会保留。</string>
 
     <string name="shell_onboarding_welcome_title">欢迎使用 DSH-Mizar</string>
+    <string name="shell_onboarding_server_title">选择中继服务器</string>
+    <string name="shell_onboarding_server_subtitle">使用官方账号服务，或连接你自己的 DSH-Mizar 中继。</string>
+    <string name="shell_onboarding_server_note">自建中继不使用官方账号、套餐或后台推送。使用前会校验 HTTPS 地址和 healthz。</string>
+    <string name="shell_onboarding_alerts_self_hosted">此自建中继不提供后台推送。应用与前台提醒仍可正常使用。</string>
     <string name="shell_onboarding_welcome_subtitle">具体工作由电脑完成，这台手机负责掌控。</string>
     <string name="shell_onboarding_feature_computer_title">Agent 跑在你的电脑上</string>
     <string name="shell_onboarding_feature_computer_detail">会话、文件与模型都留在你的 Mac 或 PC 上。</string>

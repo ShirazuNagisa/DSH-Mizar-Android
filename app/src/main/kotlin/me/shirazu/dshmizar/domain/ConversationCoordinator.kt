@@ -10,6 +10,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import me.shirazu.dshmizar.Phase
 import me.shirazu.mizar.kit.Conversation
+import me.shirazu.mizar.kit.ConversationItem
+import me.shirazu.mizar.kit.ConversationTurn
 import me.shirazu.mizar.kit.MizarError
 import me.shirazu.mizar.kit.MizarErrorCode
 import me.shirazu.mizar.kit.SessionLineage
@@ -17,6 +19,7 @@ import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionRecord
 import me.shirazu.mizar.kit.SessionStatsFrame
 import me.shirazu.mizar.kit.SessionStatsResult
+import me.shirazu.mizar.kit.StashConversationProjection
 import me.shirazu.mizar.kit.jsonBool
 import me.shirazu.mizar.kit.jsonInt
 import me.shirazu.mizar.kit.get
@@ -62,8 +65,13 @@ internal class ConversationCoordinator(
     private val link: () -> ConversationLink?,
     /** A figures frame goes on the bar through the domain that owns it. */
     private val applyStats: (SessionStatsFrame?) -> Unit,
-    private val recordPage: suspend (hostId: String, sessionId: String, page: SessionMessagesResult) -> Unit,
-    private val recordStats: suspend (hostId: String, sessionId: String, stats: SessionStatsResult) -> Unit,
+    private val recordPage: suspend (storageKey: String, sessionId: String, page: SessionMessagesResult) -> Unit,
+    private val recordStats: suspend (storageKey: String, sessionId: String, stats: SessionStatsResult) -> Unit,
+    private val stashProjection: suspend (
+        storageKey: String,
+        sessionId: String,
+        existingTurns: Set<Int>,
+    ) -> StashConversationProjection?,
 ) {
 
     /** Guards the load, and remembers a request that arrived during one. */
@@ -130,6 +138,7 @@ internal class ConversationCoordinator(
             val page = socket.messages(pagePayload(sessionId, tail, afterSeq))
             if (started == epoch()) {
                 applyPage(page, forSession = sessionId)
+                applyStashRestore(sessionId)
             } else {
                 note("discarding a page from a replaced socket")
             }
@@ -198,6 +207,7 @@ internal class ConversationCoordinator(
             return false
         }
         applyPage(bundle.messages, forSession = sessionId)
+        applyStashRestore(sessionId)
         bundle.stats?.let { stats ->
             applyStats(stats.stats)
             cacheStats(sessionId, stats)
@@ -305,6 +315,44 @@ internal class ConversationCoordinator(
     fun show(page: SessionMessagesResult, forSession: String) = applyPage(page, forSession)
 
     /**
+     * Overlay durable stash turns on top of authoritative history.
+     *
+     * Synthetic partitions are removed first, then rebuilt only for turns history
+     * still lacks. A later network page therefore replaces an offline recovery
+     * instead of showing the same answer twice.
+     */
+    suspend fun applyStashRestore(sessionId: String) {
+        if (store.state.value.selectedSessionId != sessionId) return
+        val storageKey = store.state.value.host?.storageKey ?: return
+        val current = store.state.value
+        val realItems = current.conversation.filterNot(::isStashSyntheticItem)
+        val realTurns = current.turns.filterNot(::isStashSyntheticTurn)
+        val existingTurns = realTurns.mapNotNull { it.turn }.toSet()
+        val projection = stashProjection(storageKey, sessionId, existingTurns) ?: return
+        val restoredItems = Conversation.items(projection.page)
+        val processItems = projection.processByTurn.values.flatten()
+        val restoredTurns = Conversation.turns(projection.page)
+        val mergedTurns = mergeTurns(realTurns, restoredTurns).map { turn ->
+            val process = turn.turn?.let(projection.processByTurn::get).orEmpty()
+            if (process.isEmpty()) turn else turn.copy(steps = mergeConversations(turn.steps, process))
+        }
+        store.update {
+            it.copy(
+                conversation = mergeConversations(realItems, restoredItems + processItems),
+                turns = mergedTurns,
+            )
+        }
+    }
+
+    private fun isStashSyntheticItem(item: ConversationItem): Boolean =
+        item.id.startsWith("stash-process-") || (item.seq ?: 0) < 0
+
+    private fun isStashSyntheticTurn(turn: ConversationTurn): Boolean =
+        (turn.startSeq ?: 0) < 0 ||
+            (turn.endSeq ?: 0) < 0 ||
+            turn.items.any { (it.seq ?: 0) < 0 }
+
+    /**
      * Fold one page of records into the transcript.
      *
      * @param forSession the session this page was read for. The epoch covers a replaced
@@ -348,10 +396,10 @@ internal class ConversationCoordinator(
                 },
             )
         }
-        val hostId = store.state.value.host?.hostId
+        val storageKey = store.state.value.host?.storageKey
         val sessionId = store.state.value.selectedSessionId
-        if (hostId != null && sessionId != null) {
-            scope.launch { recordPage(hostId, sessionId, page) }
+        if (storageKey != null && sessionId != null) {
+            scope.launch { recordPage(storageKey, sessionId, page) }
         }
     }
 
@@ -379,8 +427,8 @@ internal class ConversationCoordinator(
     }
 
     private fun cacheStats(sessionId: String, stats: SessionStatsResult) {
-        val hostId = store.state.value.host?.hostId ?: return
-        scope.launch { recordStats(hostId, sessionId, stats) }
+        val storageKey = store.state.value.host?.storageKey ?: return
+        scope.launch { recordStats(storageKey, sessionId, stats) }
     }
 
     /**

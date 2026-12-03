@@ -187,6 +187,10 @@ internal data class RedeemBody(val code: String)
 @Serializable
 internal data class DeleteBody(val confirmation: String)
 
+/** `DELETE /account/v1/devices/:id` must say `{ok:true}`, not merely return 200. */
+@Serializable
+internal data class DeviceRemovalEnvelope(val ok: Boolean = false)
+
 // ── envelopes ───────────────────────────────────────────────────────────────
 
 /** `/me` and `/invite/redeem` wrap the user rather than returning it bare. */

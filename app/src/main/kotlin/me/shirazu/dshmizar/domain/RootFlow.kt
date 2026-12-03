@@ -35,9 +35,11 @@ object RootFlow {
         onboardingOpen: Boolean,
         accountPhase: AccountPhase,
         signedIn: Boolean,
+        selfHosted: Boolean = false,
     ): Stage = when {
         accountPhase == AccountPhase.IDLE || accountPhase == AccountPhase.LOADING -> Stage.LAUNCHING
         onboardingOpen -> Stage.GUIDE
+        selfHosted -> Stage.CONTENT
         !signedIn -> Stage.GATE
         else -> Stage.CONTENT
     }

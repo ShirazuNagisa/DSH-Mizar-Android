@@ -15,6 +15,7 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     api(libs.kotlinx.coroutines.core)
     api(libs.okhttp)
+    implementation(libs.bouncycastle.provider)
 
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
@@ -24,6 +25,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    systemProperty(
+        "mizar.stash.vectors",
+        rootProject.file("protocol/fixtures/stash/vectors.json").absolutePath,
+    )
     testLogging {
         events("failed")
         showStandardStreams = false

@@ -75,6 +75,7 @@ dependencies {
     compileOnly(libs.kotlinx.serialization.json)
     compileOnly(libs.kotlinx.coroutines.core)
     compileOnly(libs.okhttp)
+    compileOnly(libs.bouncycastle.provider)
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {

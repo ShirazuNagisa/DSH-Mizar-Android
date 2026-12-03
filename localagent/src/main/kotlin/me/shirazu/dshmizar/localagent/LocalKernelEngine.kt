@@ -56,7 +56,7 @@ class LocalKernelEngine(
     val rootDir: File = File(context.applicationContext.filesDir, "LocalAgent"),
     private val hostName: String = defaultHostName(),
     private val defaultWorkspaceName: String = "默认工作区",
-    private val kvStore: KernelKeyValueStore = SharedPreferencesKernelKeyValueStore(context),
+    private val kvStore: KernelKeyValueStore = EncryptedPreferencesKernelKeyValueStore(context),
     private val listener: Listener = Listener.NONE,
     httpClient: OkHttpClient? = null,
 ) : AutoCloseable, LocalKernelLink {
@@ -492,6 +492,9 @@ class LocalKernelEngine(
      */
     fun evaluate(script: String, timeoutMs: Long = 30_000): String? =
         onEngineThread(timeoutMs) { evalJs(script, "evaluate") }
+
+    /** Read one value from the same encrypted store the kernel uses. */
+    internal fun storedApiKey(key: String): String? = kvStore.value(forKey = key)
 
     override fun close() {
         try {

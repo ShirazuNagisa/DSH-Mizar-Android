@@ -58,6 +58,7 @@ import me.shirazu.dshmizar.ui.settings.pages.LocalAgentSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.LogsSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.NotificationsSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.SendingSettingsPage
+import me.shirazu.dshmizar.ui.settings.pages.ServerSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.TransferSettingsPage
 import me.shirazu.mizar.kit.SessionGrouping
 import java.io.File
@@ -120,6 +121,8 @@ fun SettingsDialog(
     localAgentActive: Boolean = false,
     onUseLocalAgent: (() -> Unit)? = null,
     onLeaveLocalAgent: (() -> Unit)? = null,
+    onVerifyServer: (me.shirazu.mizar.kit.ServerSelection) -> Unit = {},
+    onServerDraftChanged: (me.shirazu.mizar.kit.ServerSelection) -> Unit = {},
     // A shelf to open as the window appears, when something outside asked for one
     // (an announcement banner's button, a deep link). `null` lands on the directory,
     // which is what the gear means.
@@ -162,6 +165,13 @@ fun SettingsDialog(
                     onOpenAccount = onOpenAccount,
                     onOpenBalance = onOpenBalance,
                     onOpenRedeem = onOpenRedeem,
+                )
+                SettingsTopic.SERVER -> ServerSettingsPage(
+                    state = state,
+                    onVerify = onVerifyServer,
+                    onDraftChanged = onServerDraftChanged,
+                    onBack = onBack,
+                    onDone = onDismiss,
                 )
                 SettingsTopic.NOTIFICATIONS -> NotificationsSettingsPage(
                     state = state,
@@ -291,15 +301,18 @@ private fun SettingsDirectory(
         }
     }
 
-    // The account is optional, so it sits above the shelves rather than among
-    // them: it is identity, not a setting.
-    SectionLabel(stringResource(R.string.account))
-    AccountRow(state.account, onClick = { onOpenTopic(SettingsTopic.ACCOUNT) })
+    // Official accounts have no meaning on a self-hosted relay.
+    if (!state.isSelfHosted) {
+        SectionLabel(stringResource(R.string.account))
+        AccountRow(state.account, onClick = { onOpenTopic(SettingsTopic.ACCOUNT) })
+    }
 
     // The shelves, top to bottom, in the order SettingsTopic declares. The account
     // is the row above, not a shelf.
     Spacer(Modifier.height(Space.xs))
-    for (topic in SettingsTopic.entries.drop(1)) {
+    for (topic in SettingsTopic.entries.drop(1).filter {
+        !state.isSelfHosted || it !in setOf(SettingsTopic.ACCOUNT, SettingsTopic.COMMUNITY)
+    }) {
         SettingsTopicRow(topic = topic, onClick = { onOpenTopic(topic) })
     }
 
@@ -334,7 +347,7 @@ private fun SettingsDirectory(
                 style = MaterialTheme.typography.labelMedium,
                 color = MizarColors.Failure,
                 modifier = Modifier
-                    .clickable { onForget(host.hostId) }
+                    .clickable { onForget(host.storageKey) }
                     .padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
@@ -355,7 +368,7 @@ private fun SettingsDirectory(
             machineName = host.hostName ?: host.displayName,
             onSave = { label ->
                 renaming = null
-                onRename(host.hostId, label)
+                onRename(host.storageKey, label)
             },
             onSkip = { renaming = null },
         )
@@ -370,9 +383,9 @@ fun HostPickerDialog(state: UiState, onDismiss: () -> Unit, onOpen: (String) -> 
             PopoverRow(
                 title = host.displayName,
                 subtitle = host.hostName,
-                onClick = { onOpen(host.hostId) },
+                onClick = { onOpen(host.storageKey) },
                 trailing = {
-                    if (host.hostId == state.host?.hostId) {
+                    if (host.storageKey == state.host?.storageKey) {
                         Icon(
                             Icons.Default.Check,
                             contentDescription = null,

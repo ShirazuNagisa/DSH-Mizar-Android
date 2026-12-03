@@ -30,12 +30,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import me.shirazu.dshmizar.AppViewModel
+import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.ui.design.mizarPerform
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.ui.CameraScanner
@@ -78,6 +81,7 @@ import me.shirazu.dshmizar.ui.design.pressable
 import me.shirazu.dshmizar.ui.design.shapedClickable
 import me.shirazu.mizar.kit.PairingTarget
 import me.shirazu.mizar.kit.PairingUri
+import me.shirazu.mizar.kit.SelfHostedDesktop
 
 /**
  * Getting a device connected, once -- ported from iOS `Views/PairingView.swift`.
@@ -94,12 +98,15 @@ import me.shirazu.mizar.kit.PairingUri
 
 /** Nothing paired yet: sign in to find your computers, or scan a code from an older host. */
 @Composable
-fun UnpairedScreen(model: AppViewModel, account: me.shirazu.dshmizar.AccountUiState) {
+fun UnpairedScreen(model: AppViewModel, state: UiState) {
+    val account = state.account
+    val isSelfHosted = state.isSelfHosted
     var authority by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var deviceName by remember { mutableStateOf("Android") }
     var scanning by remember { mutableStateOf(false) }
     var showManual by remember { mutableStateOf(false) }
+    var pairingDesktop by remember { mutableStateOf<SelfHostedDesktop?>(null) }
 
     if (scanning) {
         ScannerScreen(
@@ -140,9 +147,93 @@ fun UnpairedScreen(model: AppViewModel, account: me.shirazu.dshmizar.AccountUiSt
         // account finds its computers here, without a code. The code path stays
         // below for older hosts.
         LaunchedEffect(account.session?.token) {
-            if (account.session != null) model.loadAccountDesktops()
+            if (account.session != null && !isSelfHosted) model.loadAccountDesktops()
         }
-        if (account.session == null) {
+        if (isSelfHosted) {
+            val selfHosted = state
+            LaunchedEffect(state.serverSelection) {
+                model.loadSelfHostedDesktops()
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 22.dp)
+                    .glassCapsule(),
+            ) {
+                Text(
+                    stringResource(R.string.selfhosted_computers),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 14.dp, top = 12.dp),
+                )
+                when {
+                    selfHosted.selfHostedDesktopsLoading && selfHosted.selfHostedDesktops.isEmpty() -> Text(
+                        stringResource(R.string.account_computers_loading),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                    selfHosted.selfHostedDesktops.isEmpty() -> Text(
+                        selfHosted.selfHostedDesktopsError ?: stringResource(R.string.selfhosted_no_computers),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selfHosted.selfHostedDesktopsError != null) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                    else -> for (desktop in selfHosted.selfHostedDesktops) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    desktop.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                )
+                                desktop.platform?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = { pairingDesktop = desktop },
+                                shape = ButtonShape.Primary,
+                            ) {
+                                Text(stringResource(R.string.selfhosted_pair))
+                            }
+                        }
+                    }
+                }
+                selfHosted.selfHostedDesktopsError?.let { error ->
+                    if (selfHosted.selfHostedDesktops.isNotEmpty()) {
+                        Text(
+                            error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                    androidx.compose.material3.TextButton(
+                        onClick = { model.loadSelfHostedDesktops() },
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    ) {
+                        Text(stringResource(R.string.account_computers_retry))
+                    }
+                }
+            }
+            TextButton(
+                onClick = { model.startOnboarding(replay = true) },
+                modifier = Modifier.padding(top = 6.dp),
+            ) {
+                Text(stringResource(R.string.server_change))
+            }
+        } else if (account.session == null) {
             Button(
                 onClick = { model.openAccountScreen() },
                 modifier = Modifier.fillMaxWidth().padding(top = 24.dp).height(50.dp),
@@ -301,6 +392,37 @@ fun UnpairedScreen(model: AppViewModel, account: me.shirazu.dshmizar.AccountUiSt
                 },
             )
         }
+    }
+    pairingDesktop?.let { desktop ->
+        var pairCode by remember(desktop.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { pairingDesktop = null },
+            title = { Text(stringResource(R.string.selfhosted_pair_title, desktop.name)) },
+            text = {
+                OutlinedTextField(
+                    value = pairCode,
+                    onValueChange = { pairCode = it.uppercase() },
+                    label = { Text(stringResource(R.string.pairing_code)) },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        model.pairSelfHosted(desktop, pairCode.trim(), deviceName)
+                        pairingDesktop = null
+                    },
+                    enabled = pairCode.isNotBlank(),
+                ) {
+                    Text(stringResource(R.string.selfhosted_pair))
+                }
+            },
+            dismissButton = {
+                Button(onClick = { pairingDesktop = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }
 

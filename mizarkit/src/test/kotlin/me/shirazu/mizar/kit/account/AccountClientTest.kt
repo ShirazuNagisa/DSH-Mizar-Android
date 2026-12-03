@@ -235,6 +235,33 @@ class AccountClientTest {
     }
 
     @Test
+    fun `remove device deletes its own path with the bearer token`() = runBlocking {
+        val transport = ScriptedTransport { ok("""{"ok":true}""") }
+        val client = AccountClient("https://relay.test/account/v1", transport)
+
+        client.removeDevice("mza_token_value_1234567890", "install-2")
+
+        val request = transport.requests.single()
+        assertEquals("DELETE", request.method)
+        assertEquals("https://relay.test/account/v1/devices/install-2", request.url)
+        assertEquals("Bearer mza_token_value_1234567890", request.headers["authorization"])
+        assertNull(request.body)
+    }
+
+    @Test
+    fun `remove device does not trust a 200 without confirmation`() = runBlocking {
+        val transport = ScriptedTransport { ok("""{"ok":false}""") }
+        val client = AccountClient("https://relay.test/account/v1", transport)
+
+        val error = assertThrows<AccountError> {
+            runBlocking { client.removeDevice("mza_token_value_1234567890", "install-2") }
+        }
+
+        assertEquals("MALFORMED_RESPONSE", error.code)
+        assertEquals(200, error.status)
+    }
+
+    @Test
     fun `redeem unwraps the user envelope`() = runBlocking {
         val transport = ScriptedTransport { ok("""{"user":$USER}""") }
         val client = AccountClient("https://relay.test/account/v1", transport)
