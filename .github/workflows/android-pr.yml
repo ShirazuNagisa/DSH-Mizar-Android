@@ -205,6 +205,8 @@ jobs:
           api-level: 36
           target: google_apis
           arch: x86_64
+          # Match the test AVD that recorded the golden screenshots.
+          profile: pixel_6
           # No snapshot: a restored snapshot hides a cold-boot failure, and the
           # Live Updates tests are the ones that care.
           #
